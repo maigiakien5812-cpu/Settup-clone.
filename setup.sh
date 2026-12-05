@@ -1,8 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # SETUP CLONE APK - tối ưu Termux / UGPhone
-# APK release: 1vng.apk, 2vng.apk... và 1qt.apk, 2qt.apk...
-# Clone ID cấp liên tục: VNG trước, QT sau.
-# Hỗ trợ dán cookie Roblox riêng cho VNG và QT.
 
 GH_USER="maigiakien5812-cpu"
 GH_REPO="Settup-clone."
@@ -128,7 +125,6 @@ download_one() {
   return 0
 }
 
-# ============ COOKIE INJECTION MODULES ============
 write_cookie_script() {
   cat > "$WORK/inject_cookie.py" <<'PY'
 import sqlite3, sys, time
@@ -176,8 +172,12 @@ read_cookies_interactive() {
   local all=()
   VALID_COOKIES=()
 
-  say "Dán danh sách cookie vào. Dán xong, ấn Enter 3 lần liên tiếp để chạy."
   echo
+  printf "%b======================================================%b\n" "$YLW" "$RST"
+  say "HÃY DÁN COOKIE VÀO BÊN DƯỚI (Ấn Enter 3 lần để chạy)"
+  printf "%b======================================================%b\n" "$YLW" "$RST"
+  echo
+  
   while IFS= read -r line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | tr -d '\r')
     if [ -z "$line" ]; then
@@ -189,6 +189,7 @@ read_cookies_interactive() {
     raw_input+="$line"$'\n'
   done </dev/tty
 
+  # Tự động tách nếu dán dính liền nhau
   raw_input=$(printf '%s' "$raw_input" | sed 's/_|WARNING/\n_|WARNING/g')
 
   while IFS= read -r line; do
@@ -197,8 +198,6 @@ read_cookies_interactive() {
     if [ "${#c}" -ge 100 ]; then
       all+=("$c")
       say "Đã nhận cookie thứ ${#all[@]}"
-    else
-      warn "Bỏ qua đoạn rác (dài ${#c} ký tự)."
     fi
   done <<< "$raw_input"
 
@@ -226,7 +225,6 @@ inject_cookie_db() {
   local dir="/data/data/$pkg" db="${DB_MAP[$i]:-}"
   local tmp="$WORK/cookies_$i.db" res uid gid
 
-  # Tìm file Cookies dựa trên tên package thực tế đã lấy được
   if [ -z "$db" ] || ! rsu "[ -f '$db' ] && echo yes" | grep -q yes; then
     db=$(rsu "find /data/data/$pkg /data/user/0/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
   fi
@@ -262,15 +260,23 @@ inject_cookies_for_type() {
   for id in "${OK_LIST[@]}"; do
     [[ "${TYPE_MAP[$id]:-}" == "$type" ]] && clones+=("$id")
   done
-  if (( ${#clones[@]} == 0 )); then
-    warn "Không có clone $type để dán cookie."
-    return
-  fi
+  if (( ${#clones[@]} == 0 )); then return; fi
 
-  echo
-  say "=== DÁN COOKIE CHO $type (${#clones[@]} clone) ==="
+  local c=""
+  while true; do
+    echo
+    printf "Dán cookie Roblox %s vào %d clone %s? [Y/N] (Enter=bỏ qua): " "${type^^}" "${#clones[@]}" "${type^^}"
+    read -r c </dev/tty
+    if [[ -z "$c" || "$c" =~ ^[Nn]$ ]]; then
+       [[ "$type" == "vng" ]] && LOGIN_VNG_MSG="Login VNG: bỏ qua" || LOGIN_QT_MSG="Login QT: bỏ qua"
+       return
+    fi
+    if [[ "$c" =~ ^[Yy]$ ]]; then break; fi
+    warn "Vui lòng chỉ nhập Y hoặc N (hoặc Enter để bỏ qua), không dán cookie vào đây!"
+  done
+
+  say "=== BẮT ĐẦU DÁN COOKIE CHO $type ==="
   if ! read_cookies_interactive; then
-    warn "Bỏ qua $type."
     return
   fi
   if (( ${#VALID_COOKIES[@]} == 0 )); then
@@ -278,7 +284,6 @@ inject_cookies_for_type() {
     return
   fi
 
-  say "Ghi cookie vào ${#clones[@]} clone $type..."
   for id in "${clones[@]}"; do
     if (( idx >= ${#VALID_COOKIES[@]} )); then
       warn "Clone $id: Hết cookie sống để gán."
@@ -301,13 +306,11 @@ inject_cookies_for_type() {
   else
     LOGIN_QT_MSG="Login QT: $count_ok/${#clones[@]} clone"
   fi
-  say "Đã ghi $count_ok/${#clones[@]} clone $type."
 }
 
-# ============ KHỞI TẠO DATA ============
 init_apps_data() {
   local id pkg db act wait_time
-  say "Khởi tạo dữ liệu từng clone. Termux sẽ được đưa trở lại sau mỗi app."
+  say "Khởi tạo dữ liệu từng clone..."
   OLD_ROT=$(rsu "settings get system user_rotation" | tr -d '\r\n')
   OLD_ACCEL=$(rsu "settings get system accelerometer_rotation" | tr -d '\r\n')
   [[ -z "$OLD_ROT" || "$OLD_ROT" == "null" ]] && OLD_ROT=0
@@ -349,7 +352,7 @@ init_apps_data() {
       printf 'OK\n'
       say "  -> Đã tìm thấy Data tại: $db"
     else
-      printf 'Chưa thấy Cookies (có thể do app chưa kịp tạo).\n'
+      printf 'Chưa thấy Cookies.\n'
     fi
   done
 
@@ -357,7 +360,6 @@ init_apps_data() {
   rsu "settings put system accelerometer_rotation '$OLD_ACCEL'" >/dev/null
 }
 
-# ============ MAIN ============
 main() {
   mkdir -p "$WORK" "$TMP_ROOT"
   chmod 700 "$WORK"
@@ -449,12 +451,9 @@ main() {
       echo "lỗi tải (HTTP ${code:-?})"; FAIL_LIST+=("$id/$type tải lỗi"); continue
     fi
 
-    # 1. Lấy tên package từ file APK bằng aapt (nhanh và chính xác nhất cho app clone)
     pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
     
-    # 2. Cài đặt app
     if install_apk "$f" "$id"; then
-      # Nếu aapt không đọc được, dùng phương pháp so sánh trước/sau khi cài
       if [[ -z "$pkgname" ]]; then
         before=$(rsu "pm list packages" | tr -d '\r' | sort)
         after=$(rsu "pm list packages" | tr -d '\r' | sort)
@@ -507,25 +506,11 @@ main() {
       write_cookie_script
 
       if (( vng_n > 0 )); then
-        echo
-        printf 'Dán cookie Roblox VNG vào %d clone VNG? [Y/N] (Enter=bỏ qua): ' "$vng_n"
-        read -r c </dev/tty
-        if [[ "$c" =~ ^[Yy]$ ]]; then
-          inject_cookies_for_type "vng"
-        else
-          LOGIN_VNG_MSG="Login VNG: bỏ qua"
-        fi
+        inject_cookies_for_type "vng"
       fi
 
       if (( qt_n > 0 )); then
-        echo
-        printf 'Dán cookie Roblox QT vào %d clone QT? [Y/N] (Enter=bỏ qua): ' "$qt_n"
-        read -r c </dev/tty
-        if [[ "$c" =~ ^[Yy]$ ]]; then
-          inject_cookies_for_type "qt"
-        else
-          LOGIN_QT_MSG="Login QT: bỏ qua"
-        fi
+        inject_cookies_for_type "qt"
       fi
     fi
   fi
