@@ -106,6 +106,57 @@ LUA
   rm -rf "$stage"; return 1
 }
 
+# ============ TÍNH NĂNG THÊM SCRIPT TÙY CHỈNH ============
+add_custom_scripts() {
+  local count=1
+  while true; do
+    echo
+    printf 'Bạn có muốn thêm script tùy chỉnh vào Delta AutoExecute? (Nhập "y" để thêm, Enter để bỏ qua): '
+    read -r choice </dev/tty
+    if [[ ! "$choice" =~ ^[Yy]$ ]]; then
+      break
+    fi
+
+    echo
+    printf "%b======================================================%b\n" "$YLW" "$RST"
+    say "DÁN NỘI DUNG SCRIPT BÊN DƯỚI:"
+    say " - Dán xong, xuống dòng gõ chữ 'y' và ấn Enter để LƯU."
+    printf "%b======================================================%b\n" "$YLW" "$RST"
+    echo
+
+    local stage="$WORK/custom_script_$count.txt"
+    rm -f "$stage"
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+      line=$(printf '%s' "$line" | tr -d '\r')
+      # Dừng lại khi gặp dòng chỉ có chữ 'y' hoặc 'Y'
+      if [[ "$line" =~ ^[Yy]$ ]]; then
+        break
+      fi
+      echo "$line" >> "$stage"
+    done </dev/tty
+
+    if [ -s "$stage" ]; then
+      local saved=0
+      for base in /storage/emulated/0 /sdcard; do
+        if rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$stage' '$base/Delta/Autoexecute/custom_$count.txt'" >>"$LOG"; then
+          if rsu "test -f '$base/Delta/Autoexecute/custom_$count.txt' && echo OK" | grep -q OK; then
+            say "Đã lưu script tùy chỉnh vào: $base/Delta/Autoexecute/custom_$count.txt"
+            saved=1
+            break
+          fi
+        fi
+      done
+      if [ "$saved" -eq 0 ]; then
+        warn "Không lưu được script tùy chỉnh (lỗi quyền)."
+      fi
+      count=$((count+1))
+    else
+      warn "Nội dung script rỗng, đã bỏ qua."
+    fi
+  done
+}
+
 ask_count() {
   local prompt="$1" value
   while true; do
@@ -183,7 +234,6 @@ read_cookies_interactive() {
   printf "%b======================================================%b\n" "$YLW" "$RST"
   echo
 
-  # Đọc dòng đầu tiên. Nếu rỗng luôn -> Bỏ qua
   IFS= read -r line </dev/tty || line=""
   line=$(printf '%s' "$line" | tr -d '\r')
   if [ -z "$line" ]; then
@@ -191,7 +241,6 @@ read_cookies_interactive() {
   fi
   raw_input+="$line"$'\n'
 
-  # Đọc các dòng tiếp theo cho đến khi gặp 3 dòng trống
   while IFS= read -r line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | tr -d '\r')
     if [ -z "$line" ]; then
@@ -278,7 +327,6 @@ inject_cookies_for_type() {
   echo
   say "=== TIẾN HÀNH DÁN COOKIE CHO $type (${#clones[@]} clone) ==="
   
-  # Gọi hàm dán trực tiếp, không hỏi Y/N nữa
   if ! read_cookies_interactive; then
     if [[ "$type" == "vng" ]]; then
       LOGIN_VNG_MSG="Login VNG: bỏ qua"
@@ -498,6 +546,9 @@ main() {
     else DELTA_MSG="Config Banana: thiếu key"; fi
   fi
 
+  # === GỌI HÀM THÊM SCRIPT TÙY CHỈNH ===
+  add_custom_scripts
+
   LOGIN_VNG_MSG="Login VNG: bỏ qua"
   LOGIN_QT_MSG="Login QT: bỏ qua"
 
@@ -514,12 +565,9 @@ main() {
 
     if (( vng_n > 0 || qt_n > 0 )); then
       write_cookie_script
-
-      # Vào thẳng phần dán cookie, nếu ấn Enter luôn thì nó sẽ bỏ qua
       if (( vng_n > 0 )); then
         inject_cookies_for_type "vng"
       fi
-
       if (( qt_n > 0 )); then
         inject_cookies_for_type "qt"
       fi
