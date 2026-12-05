@@ -1,20 +1,15 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# ============================================================
-#  SETUP CLONE APK - BẢN TỐI ƯU TỐC ĐỘ & TỰ ĐỘNG
-#  - Tự ấn Y khi tải gói, bỏ pkg upgrade
-#  - Chỉnh độ rộng lên đầu
-#  - Ép xoay dọc khi lấy data, tự phục hồi
-#  - Không bật app ở cuối
-# ============================================================
+# SETUP CLONE APK - tối ưu Termux / UGPhone
+# APK release: 1vng.apk, 2vng.apk... và 1qt.apk, 2qt.apk...
+# Clone ID cấp liên tục: VNG trước, QT sau.
+# Hỗ trợ dán cookie Roblox riêng cho VNG và QT.
 
-# ---------- CHỈ SỬA 3 DÒNG NÀY ----------
-GH_USER="maigiakien5812-cpu"   # tên tài khoản GitHub
-GH_REPO="Settup-clone."        # tên repo chứa file APK (có dấu chấm cuối)
-GH_TAG="apk"                   # tên tag của Release chứa 1.apk, 2.apk, ...
-# ----------------------------------------
+GH_USER="maigiakien5812-cpu"
+GH_REPO="Settup-clone."
+GH_TAG="apk"
 
 TARGET_SW=750
-PACKAGES="curl wget git python nano tsu aapt"
+PACKAGES=(curl wget git python nano tsu aapt)
 BASE_URL="https://github.com/${GH_USER}/${GH_REPO}/releases/download/${GH_TAG}"
 WORK="$HOME/clone_apks"
 TMP_ROOT="/data/local/tmp/clone_apks"
@@ -23,30 +18,72 @@ LOG="$WORK/setup.log"
 BANANA_KEY="ef4d29d899ff8d487914fd0f"
 CONFIG_NAME="config kaitun banana.txt"
 
-GRN='\033[1;32m'; YLW='\033[1;33m'; RED='\033[1;31m'; RST='\033[0m'
+GRN='\033[1;32m'
+YLW='\033[1;33m'
+RED='\033[1;31m'
+RST='\033[0m'
+
 say()  { printf "%b[+]%b %s\n" "$GRN" "$RST" "$*"; }
 warn() { printf "%b[!]%b %s\n" "$YLW" "$RST" "$*"; }
 err()  { printf "%b[x]%b %s\n" "$RED" "$RST" "$*"; }
 
-rsu() { $SU -c "$1" </dev/null 2>&1; }
+rsu() { "$SU" -c "$1" </dev/null 2>&1; }
+
+cleanup() { termux-wake-unlock >/dev/null 2>&1 || true; }
+trap cleanup EXIT INT TERM
 
 install_apk() {
-  local f="$1" i="$2" out size
-  out=$(rsu "cp '$f' '$TMP_ROOT/$i.apk' && chmod 644 '$TMP_ROOT/$i.apk' && pm install -r -g '$TMP_ROOT/$i.apk'")
-  echo "[$i.apk] $out" >> "$LOG"
-  if echo "$out" | grep -q 'Success'; then
-    rsu "rm -f '$TMP_ROOT/$i.apk'" >/dev/null
+  local file="$1" label="$2" out size
+  out=$(rsu "cp '$file' '$TMP_ROOT/$label.apk' && chmod 644 '$TMP_ROOT/$label.apk' && pm install -r -g '$TMP_ROOT/$label.apk'")
+  printf '[%s] %s\n' "$label" "$out" >> "$LOG"
+  if grep -q 'Success' <<< "$out"; then
+    rsu "rm -f '$TMP_ROOT/$label.apk'" >/dev/null
     return 0
   fi
-  size=$(stat -c%s "$f")
-  out=$($SU -c "pm install -r -g -S $size" < "$f" 2>&1)
-  echo "[$i.apk - stdin] $out" >> "$LOG"
-  rsu "rm -f '$TMP_ROOT/$i.apk'" >/dev/null
-  echo "$out" | grep -q 'Success'
+  size=$(stat -c%s "$file" 2>/dev/null)
+  out=$("$SU" -c "pm install -r -g -S $size" < "$file" 2>&1)
+  printf '[%s - stdin] %s\n' "$label" "$out" >> "$LOG"
+  rsu "rm -f '$TMP_ROOT/$label.apk'" >/dev/null
+  grep -q 'Success' <<< "$out"
+}
+
+setup_termux_packages() {
+  local mirror
+  say "Chọn mirror Termux phù hợp..."
+  local mirrors=(
+    "https://packages-cf.termux.dev/apt/termux-main"
+    "https://mirror.freedif.org/termux/termux-main"
+    "https://packages.termux.dev/apt/termux-main"
+  )
+  mkdir -p "$PREFIX/etc/apt/sources.list.d"
+  for mirror in "${mirrors[@]}"; do
+    if curl -fsIL --connect-timeout 8 --max-time 15 "$mirror/dists/stable/InRelease" >/dev/null 2>&1; then
+      printf 'deb %s stable main\n' "$mirror" > "$PREFIX/etc/apt/sources.list"
+      say "Mirror đang dùng: $mirror"
+      break
+    fi
+  done
+
+  export DEBIAN_FRONTEND=noninteractive
+  say "Đang cập nhật danh sách gói (không nâng cấp toàn bộ hệ thống)..."
+  pkg update -y >>"$LOG" 2>&1 || warn "pkg update gặp lỗi. Sẽ thử tiếp tục."
+
+  local missing=() p
+  for p in "${PACKAGES[@]}"; do
+    dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p")
+  done
+  if ((${#missing[@]})); then
+    say "Chỉ cài các gói còn thiếu: ${missing[*]}"
+    pkg install -y "${missing[@]}" >>"$LOG" 2>&1 || warn "Một số gói chưa cài được. Xem: $LOG"
+  else
+    say "Các thư viện cần thiết đã có đủ, bỏ qua cài đặt."
+  fi
+
+  command -v curl >/dev/null 2>&1 || { err "Không có curl."; return 1; }
 }
 
 make_delta_config() {
-  local stage="$WORK/delta_stage" base ok=1
+  local stage="$WORK/delta_stage" base
   rm -rf "$stage"; mkdir -p "$stage"
   cat > "$stage/$CONFIG_NAME" <<LUA
 repeat wait() until game:IsLoaded() and game.Players.LocalPlayer
@@ -62,16 +99,37 @@ return loadstring(game:HttpGet("https://banana-hub.xyz/loader/banana.lua"))()
 LUA
   for base in /storage/emulated/0 /sdcard; do
     rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$stage/$CONFIG_NAME' '$base/Delta/Autoexecute/$CONFIG_NAME'" >>"$LOG"
-    if rsu "ls '$base/Delta/Autoexecute'" | grep -q "$CONFIG_NAME"; then
+    if rsu "test -f '$base/Delta/Autoexecute/$CONFIG_NAME' && echo OK" | grep -q OK; then
       DELTA_PATH="$base/Delta/Autoexecute/$CONFIG_NAME"
-      ok=0
-      break
+      rm -rf "$stage"; return 0
     fi
   done
-  rm -rf "$stage"
-  return $ok
+  rm -rf "$stage"; return 1
 }
 
+ask_count() {
+  local prompt="$1" value
+  while true; do
+    printf '%s' "$prompt"
+    IFS= read -r value </dev/tty || value=""
+    if [[ -z "$value" ]]; then REPLY_COUNT=0; return; fi
+    if [[ "$value" =~ ^[0-9]+$ ]] && (( value <= 30 )); then
+      REPLY_COUNT=$((10#$value)); return
+    fi
+    warn "Nhập số nguyên từ 0 đến 30, hoặc Enter để bỏ qua."
+  done
+}
+
+download_one() {
+  local id="$1" file="$2" url="$3" code
+  code=$(curl -fLsS --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 300 \
+    -o "$file" -w '%{http_code}' "$url" 2>>"$LOG" || true)
+  printf '%s\n' "$code" > "$WORK/$id.status"
+  if [[ "$code" != "200" || ! -s "$file" ]]; then rm -f "$file"; return 1; fi
+  return 0
+}
+
+# ============ COOKIE INJECTION MODULES ============
 write_cookie_script() {
   cat > "$WORK/inject_cookie.py" <<'PY'
 import sqlite3, sys, time
@@ -80,8 +138,7 @@ con = sqlite3.connect(db)
 cur = con.cursor()
 cols = cur.execute("PRAGMA table_info(cookies)").fetchall()
 if not cols:
-    print("NOTABLE")
-    sys.exit(0)
+    print("NOTABLE"); sys.exit(0)
 now = int((time.time() + 11644473600) * 1000000)
 exp = now + 365 * 24 * 3600 * 1000000
 known = {
@@ -108,97 +165,88 @@ PY
 }
 
 check_cookie_alive() {
-  local ck="$1"
-  local code
-  code=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: .ROBLOSECURITY=$ck" -H "User-Agent: Mozilla/5.0" --connect-timeout 10 "https://users.roblox.com/v1/users/authenticated")
-  if [ "$code" = "200" ]; then return 0; else return 1; fi
+  local ck="$1" code
+  code=$(curl -s -o /dev/null -w "%{http_code}" \
+    -H "Cookie: .ROBLOSECURITY=$ck" -H "User-Agent: Mozilla/5.0" \
+    --connect-timeout 10 "https://users.roblox.com/v1/users/authenticated")
+  [[ "$code" == "200" ]]
 }
 
-init_apps_data() {
-  local i pkg db wait_time act
-  echo ""
-  say "=== KHỞI TẠO DỮ LIỆU BAN ĐẦU CHO CÁC CLONE ==="
-  
-  # Lưu lại trạng thái xoay màn hình cũ
-  OLD_ROT=$(rsu "settings get system user_rotation" | tr -d '\r\n')
-  OLD_ACCEL=$(rsu "settings get system accelerometer_rotation" | tr -d '\r\n')
-  [ -z "$OLD_ROT" ] || [ "$OLD_ROT" = "null" ] && OLD_ROT="0"
-  [ -z "$OLD_ACCEL" ] || [ "$OLD_ACCEL" = "null" ] && OLD_ACCEL="1"
+read_cookies_interactive() {
+  local line c empty_count=0 raw_input=""
+  local all=()
+  VALID_COOKIES=()
 
-  # Ép cố định màn hình dọc trong lúc lấy data
-  rsu "settings put system accelerometer_rotation 0"
-  rsu "settings put system user_rotation 0"
+  say "Dán danh sách cookie vào. Dán xong, ấn Enter 2 lần để chạy."
+  echo
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=$(printf '%s' "$line" | tr -d '\r')
+    if [ -z "$line" ]; then
+      empty_count=$((empty_count+1))
+      [ "$empty_count" -ge 2 ] && break
+    else
+      empty_count=0
+    fi
+    raw_input+="$line"
+  done </dev/tty
 
-  for i in "${OK_LIST[@]}"; do
-    pkg="${PKG_MAP[$i]:-}"
-    [ -z "$pkg" ] && continue
-    
-    db=$(rsu "find /data/data/$pkg -type f -name 'Cookies' 2>/dev/null" | head -1)
-    if [ -n "$db" ]; then
-      DB_MAP[$i]="$db"
-      continue
-    fi
-    
-    printf "[Clone %s] Đang lấy data ngầm (chờ tối đa 15s) ... " "$i"
-    act=$(rsu "cmd package resolve-activity --brief $pkg | tail -n 1")
-    
-    if [ -n "$act" ] && [[ "$act" == *"/"* ]]; then
-      rsu "am start -n '$act'" >/dev/null 2>&1
+  raw_input=$(printf '%s' "$raw_input" | sed 's/_|WARNING/\n_|WARNING/g')
+
+  while IFS= read -r line; do
+    [ -z "$line" ] && continue
+    c=$(printf '%s' "$line" | tr -cd 'A-Za-z0-9_|.:+/=-')
+    if [ "${#c}" -ge 100 ]; then
+      all+=("$c")
+      say "Đã nhận cookie thứ ${#all[@]}"
     else
-      rsu "monkey -p $pkg -c android.intent.category.LAUNCHER 1" >/dev/null 2>&1
+      warn "Bỏ qua đoạn rác (dài ${#c} ký tự)."
     fi
-    
-    wait_time=0
-    while [ $wait_time -lt 15 ]; do
-      db=$(rsu "find /data/data/$pkg -type f -name 'Cookies' 2>/dev/null" | head -1)
-      if [ -n "$db" ]; then break; fi
-      sleep 1
-      wait_time=$((wait_time+1))
-    done
-    
-    # Đóng app ngay lập tức sau khi lấy xong data
-    rsu "am force-stop $pkg" >/dev/null 2>&1
-    sleep 1
-    
-    if [ -n "$db" ]; then
-      DB_MAP[$i]="$db"
-      echo "OK"
+  done <<< "$raw_input"
+
+  if [ ${#all[@]} -eq 0 ]; then
+    warn "Không có cookie nào hợp lệ."
+    return 1
+  fi
+
+  echo
+  say "=== CHECK SỐNG/CHẾT CỦA COOKIE ==="
+  local ck
+  for ck in "${all[@]}"; do
+    printf "Check cookie ... "
+    if check_cookie_alive "$ck"; then
+      echo "SỐNG"; VALID_COOKIES+=("$ck")
     else
-      echo "Thất bại (Sẽ thử lại lúc ghi)"
+      echo "CHẾT (Bỏ qua)"
     fi
   done
-
-  # Phục hồi lại cài đặt xoay màn hình ban đầu
-  rsu "settings put system user_rotation $OLD_ROT"
-  rsu "settings put system accelerometer_rotation $OLD_ACCEL"
+  return 0
 }
 
 inject_cookie_db() {
   local pkg="$1" cookie="$2" i="$3"
   local dir="/data/data/$pkg" db="${DB_MAP[$i]:-}"
   local tmp="$WORK/cookies_$i.db" res uid gid
-  
-  if [ -z "$db" ] || ! rsu "[ -f '$db' ] && echo yes" | grep -q yes; then
-    db=$(rsu "find /data/data/$pkg -type f -name 'Cookies' 2>/dev/null" | head -1)
-  fi
 
+  if [ -z "$db" ] || ! rsu "[ -f '$db' ] && echo yes" | grep -q yes; then
+    db=$(rsu "find /data/data/$pkg -type f -name Cookies 2>/dev/null" | head -1 | tr -d '\r')
+  fi
   if [ -z "$db" ] || ! rsu "[ -f '$db' ] && echo yes" | grep -q yes; then
     return 2
   fi
-  
-  rsu "am force-stop $pkg" >/dev/null
+
+  rsu "am force-stop '$pkg'" >/dev/null
   sleep 1
   rm -f "$tmp"
   rsu "cp '$db' '$tmp' && chown $(id -u):$(id -g) '$tmp' && chmod 600 '$tmp'" >>"$LOG"
   res=$(python "$WORK/inject_cookie.py" "$tmp" "$cookie" </dev/null 2>>"$LOG")
-  
+
   if [ "$res" != "OK" ]; then rm -f "$tmp"; return 1; fi
-  
+
   uid=$(rsu "stat -c %u '$dir'" | grep -oE '[0-9]+' | head -1)
   gid=$(rsu "stat -c %g '$dir'" | grep -oE '[0-9]+' | head -1)
   [ -z "$uid" ] && uid="10000"
   [ -z "$gid" ] && gid="10000"
-  
+
   rsu "rm -f '$db' '$db-journal' '$db-wal' '$db-shm'" >>"$LOG"
   rsu "cp '$tmp' '$db'" >>"$LOG"
   rsu "chown $uid:$gid '$db' && chmod 600 '$db'" >>"$LOG"
@@ -207,255 +255,289 @@ inject_cookie_db() {
   return 0
 }
 
-inject_cookies_interactive() {
-  local line c count=0 idx=0 raw_input="" empty_count=0
-  local COOKIES=()
-  
-  echo ""
-  say "=== NHẬP COOKIE HÀNG LOẠT ==="
-  say "Dán danh sách cookie vào. Dán xong, ấn Enter 2 lần để chạy."
-  echo
-  
-  while IFS= read -r line || [ -n "$line" ]; do
-    line=$(printf '%s' "$line" | tr -d '\r')
-    
-    if [ -z "$line" ]; then
-      empty_count=$((empty_count+1))
-      if [ "$empty_count" -ge 2 ]; then break; fi
-    else
-      empty_count=0
-    fi
-    
-    raw_input+="$line"
-  done </dev/tty
-  
-  raw_input=$(printf '%s' "$raw_input" | sed 's/_|WARNING/\n_|WARNING/g')
-  
-  while IFS= read -r line; do
-    [ -z "$line" ] && continue
-    c=$(printf '%s' "$line" | tr -cd 'A-Za-z0-9_|.:+/=-')
-    
-    if [ "${#c}" -ge 100 ]; then
-      COOKIES+=("$c")
-      say "Đã nhận cookie thứ ${#COOKIES[@]}"
-    else
-      warn "Bỏ qua đoạn code rác (dài ${#c} ký tự)."
-    fi
-  done <<< "$raw_input"
-  
-  if [ ${#COOKIES[@]} -eq 0 ]; then
-    warn "Không có cookie nào hợp lệ."
-    LOGIN_MSG="Login Roblox: Không nhập được cookie."
-    return
-  fi
-  
-  echo ""
-  say "=== CHECK SỐNG/CHẾT CỦA COOKIE ==="
-  local valid_cookies=()
-  for ck in "${COOKIES[@]}"; do
-    printf "Check cookie ... "
-    if check_cookie_alive "$ck"; then
-      echo "SỐNG"
-      valid_cookies+=("$ck")
-    else
-      echo "CHẾT (Bỏ qua)"
-    fi
+inject_cookies_for_type() {
+  local type="$1"
+  local clones=() id ck idx=0 count_ok=0 count_fail=0 pkg
+
+  for id in "${OK_LIST[@]}"; do
+    [[ "${TYPE_MAP[$id]:-}" == "$type" ]] && clones+=("$id")
   done
-  
-  if [ ${#valid_cookies[@]} -eq 0 ]; then
-    err "Toàn bộ cookie đều chết. Dừng lại."
-    LOGIN_MSG="Login Roblox: Toàn bộ cookie chết."
+  if (( ${#clones[@]} == 0 )); then
+    warn "Không có clone $type để dán cookie."
     return
   fi
-  
-  say "Bắt đầu ghi cookie vào các clone..."
+
   echo
-  
-  local count_ok=0 count_fail=0
-  for i in "${OK_LIST[@]}"; do
-    if [ "$idx" -ge "${#valid_cookies[@]}" ]; then
-      warn "Đã hết cookie sống để gán cho clone $i."
-      count_fail=$((count_fail+1))
-      continue
+  say "=== DÁN COOKIE CHO $type (${#clones[@]} clone) ==="
+  if ! read_cookies_interactive; then
+    warn "Bỏ qua $type."
+    return
+  fi
+  if (( ${#VALID_COOKIES[@]} == 0 )); then
+    err "Toàn bộ cookie $type đều chết. Bỏ qua."
+    return
+  fi
+
+  say "Ghi cookie vào ${#clones[@]} clone $type..."
+  for id in "${clones[@]}"; do
+    if (( idx >= ${#VALID_COOKIES[@]} )); then
+      warn "Hết cookie sống cho clone $id."
+      count_fail=$((count_fail+1)); continue
     fi
-    
-    pkg="${PKG_MAP[$i]:-}"
-    ck="${valid_cookies[$idx]}"
+    pkg="${PKG_MAP[$id]:-}"
+    ck="${VALID_COOKIES[$idx]}"
     idx=$((idx+1))
-    
-    printf "[Clone %s - %s] Đang ghi cookie ... " "$i" "$pkg"
-    inject_cookie_db "$pkg" "$ck" "$i"; rc=$?
+    printf '[Clone %s - %s] Ghi cookie... ' "$id" "$type"
+    inject_cookie_db "$pkg" "$ck" "$id"; rc=$?
     case $rc in
       0) echo "OK"; count_ok=$((count_ok+1)) ;;
       2) echo "Không thấy DB"; count_fail=$((count_fail+1)) ;;
       *) echo "Lỗi ghi"; count_fail=$((count_fail+1)) ;;
     esac
   done
-  
-  LOGIN_MSG="Login Roblox: Đã ghi thành công $count_ok/${#OK_LIST[@]} clone (nhận ${#valid_cookies[@]} cookie sống)."
+
+  if [[ "$type" == "vng" ]]; then
+    LOGIN_VNG_MSG="Login VNG: $count_ok/${#clones[@]} clone"
+  else
+    LOGIN_QT_MSG="Login QT: $count_ok/${#clones[@]} clone"
+  fi
+  say "Đã ghi $count_ok/${#clones[@]} clone $type."
 }
 
+# ============ KHỞI TẠO DATA ============
+init_apps_data() {
+  local id pkg db act wait_time
+  say "Khởi tạo dữ liệu từng clone. Termux sẽ được đưa trở lại sau mỗi app."
+  OLD_ROT=$(rsu "settings get system user_rotation" | tr -d '\r\n')
+  OLD_ACCEL=$(rsu "settings get system accelerometer_rotation" | tr -d '\r\n')
+  [[ -z "$OLD_ROT" || "$OLD_ROT" == "null" ]] && OLD_ROT=0
+  [[ -z "$OLD_ACCEL" || "$OLD_ACCEL" == "null" ]] && OLD_ACCEL=1
+
+  rsu "settings put system accelerometer_rotation 0" >/dev/null
+  rsu "settings put system user_rotation 0" >/dev/null
+
+  for id in "${OK_LIST[@]}"; do
+    pkg="${PKG_MAP[$id]:-}"
+    [[ -z "$pkg" ]] && continue
+
+    db=$(rsu "find /data/data/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
+    if [[ -n "$db" ]]; then
+      say "Clone $id: đã có thư mục dữ liệu."
+      DB_MAP[$id]="$db"; continue
+    fi
+
+    printf '[Clone %s - %s] Mở app tạo dữ liệu... ' "$id" "${TYPE_MAP[$id]}"
+    act=$(rsu "cmd package resolve-activity --brief '$pkg' 2>/dev/null | tail -n 1" | tr -d '\r')
+    if [[ "$act" == *"/"* ]]; then
+      rsu "am start -n '$act'" >/dev/null
+    else
+      rsu "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null
+    fi
+
+    wait_time=0
+    while (( wait_time < 18 )); do
+      sleep 1; wait_time=$((wait_time+1))
+      db=$(rsu "find /data/data/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
+      [[ -n "$db" ]] && break
+    done
+
+    rsu "am force-stop '$pkg'" >/dev/null
+    sleep 1
+    rsu "am start -n com.termux/.app.TermuxActivity" >/dev/null
+    if [[ -n "$db" ]]; then
+      DB_MAP[$id]="$db"; printf 'OK\n'
+    else
+      printf 'Chưa thấy Cookies (có thể login thủ công sau).\n'
+    fi
+  done
+
+  rsu "settings put system user_rotation '$OLD_ROT'" >/dev/null
+  rsu "settings put system accelerometer_rotation '$OLD_ACCEL'" >/dev/null
+}
+
+# ============ MAIN ============
 main() {
   mkdir -p "$WORK" "$TMP_ROOT"
+  chmod 700 "$WORK"
   : > "$LOG"
-
-  # Kích hoạt Wake Lock chống văng Termux
-  termux-wake-lock 2>/dev/null
-  trap 'termux-wake-unlock 2>/dev/null' EXIT
-
-  if [ "$GH_USER" = "TEN_GITHUB" ] || [ "$GH_REPO" = "TEN_REPO" ]; then
-    err "Chưa sửa GH_USER / GH_REPO ở đầu file setup.sh."
-    return 1
-  fi
+  termux-wake-lock >/dev/null 2>&1 || true
 
   SU=""
   for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do
     if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi
   done
-  if [ -z "$SU" ] || ! $SU -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then
-    err "Không lấy được root."
-    return 1
+  if [[ -z "$SU" ]] || ! "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then
+    err "Không lấy được root."; return 1
   fi
   say "Đã có root."
 
-  # ---------- CHUYỂN PHẦN CHỈNH ĐỘ RỘNG LÊN ĐẦU ----------
   echo
-  DENSITY_MSG=""
-  SIZE=$(rsu "wm size" | grep -i 'physical' | grep -oE '[0-9]+x[0-9]+' | head -1)
-  [ -z "$SIZE" ] && SIZE=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | head -1)
-  if [ -n "$SIZE" ]; then
+  SIZE=$(rsu "wm size" | grep -i physical | grep -oE '[0-9]+x[0-9]+' | head -1)
+  [[ -z "$SIZE" ]] && SIZE=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | head -1)
+  if [[ -n "$SIZE" ]]; then
     W=${SIZE%x*}; H=${SIZE#*x}
     SMALL=$(( W < H ? W : H ))
     DPI=$(( SMALL * 160 / TARGET_SW ))
     rsu "wm density $DPI" >/dev/null
-    NOW_SW=$(( SMALL * 160 / DPI ))
-    DENSITY_MSG="Màn hình ${SIZE}, density ${DPI} => smallest width ≈ ${NOW_SW}dp"
-    say "Đã chỉnh độ rộng: $DENSITY_MSG"
+    say "Đã chỉnh độ rộng ≈ ${TARGET_SW}dp (density $DPI)."
   else
-    DENSITY_MSG="Không đọc được kích thước màn hình."
-    warn "$DENSITY_MSG"
+    warn "Không đọc được kích thước màn hình, bỏ qua."
   fi
-  # ------------------------------------------------
 
-  # Tự động đổi mirror sang China (Tsinghua) chống lỗi sync
-  say "Cấu hình mirror Termux sang Tsinghua..."
-  echo "deb https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main stable main" > "$PREFIX/etc/apt/sources.list"
-  rm -rf $PREFIX/var/lib/apt/lists/*
-
-  say "Đang cập nhật Termux và cài gói: $PACKAGES..."
-  export DEBIAN_FRONTEND=noninteractive
-  
-  # Dùng yes | để tự động trả lời Y cho mọi câu hỏi
-  yes | pkg update -y -o Dpkg::Options::="--force-confold" >>"$LOG" 2>&1 || warn "pkg update lỗi"
-  yes | pkg install -y -o Dpkg::Options::="--force-confold" $PACKAGES >>"$LOG" 2>&1 || warn "Có gói cài lỗi"
-
-  if ! curl --version >/dev/null 2>&1; then
-    err "curl bị hỏng."
-    return 1
-  fi
+  setup_termux_packages || return 1
 
   echo
-  while true; do
-    printf "Bạn muốn tải bao nhiêu clone? (nhập số): "
-    read -r COUNT </dev/tty
-    if [[ "$COUNT" =~ ^[0-9]+$ ]] && [ "$COUNT" -ge 1 ]; then break; fi
-    warn "Nhập số nguyên từ 1 trở lên nhé."
-  done
+  ask_count "Bạn muốn tải bao nhiêu Roblox VNG? (Enter = bỏ qua): "
+  VNG_COUNT=$REPLY_COUNT
+  ask_count "Bạn muốn tải bao nhiêu Roblox quốc tế? (Enter = bỏ qua): "
+  QT_COUNT=$REPLY_COUNT
+  TOTAL=$((VNG_COUNT + QT_COUNT))
+  (( TOTAL == 0 )) && { err "Bạn chưa chọn APK nào."; return 1; }
 
-  if [ -z "$BANANA_KEY" ]; then
-    printf "Nhập key Banana (Enter = bỏ qua): "
-    read -r BANANA_KEY </dev/tty
-  fi
-  BANANA_KEY=$(printf '%s' "$BANANA_KEY" | tr -cd 'A-Za-z0-9_-')
-
+  # QuickBubble
   echo
   QB_MSG="QuickBubble: chưa cài"
   qb="$WORK/QuickBubble.apk"
-  printf "Tải QuickBubble.apk ... "
-  code=$(curl -sL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$qb" -w '%{http_code}' "$BASE_URL/QuickBubble.apk" </dev/null)
-  if [ "$code" != "200" ] || [ ! -s "$qb" ]; then
-    rm -f "$qb"; echo "lỗi tải (HTTP $code)"; QB_MSG="QuickBubble: LỖI TẢI"
-  else
-    printf "xong, đang cài ... "
+  printf 'Tải QuickBubble.apk... '
+  code=$(curl -LsS --retry 2 --connect-timeout 20 --max-time 180 -o "$qb" -w '%{http_code}' "$BASE_URL/QuickBubble.apk" 2>>"$LOG" || true)
+  if [[ "$code" == "200" && -s "$qb" ]]; then
     if install_apk "$qb" "QuickBubble"; then
-      echo "OK"; QB_MSG="QuickBubble: đã cài"; rm -f "$qb"
-    else
-      echo "lỗi cài"; QB_MSG="QuickBubble: LỖI CÀI"
-    fi
-  fi
+      echo "OK"; QB_MSG="QuickBubble: đã cài"
+    else echo "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi
+  else echo "không tải được (HTTP $code)"; QB_MSG="QuickBubble: lỗi tải"; fi
+  rm -f "$qb"
 
-  OK_LIST=(); FAIL_LIST=(); STOPPED_AT=""; PKG_MAP=()
+  OK_LIST=(); FAIL_LIST=()
+  declare -A PKG_MAP=()
+  declare -A TYPE_MAP=()
   declare -A DB_MAP=()
-  
-  # TẢI SONG SONG
-  echo
-  say "Đang tải song song $COUNT file APK..."
-  for ((i=1; i<=COUNT; i++)); do
-    f="$WORK/$i.apk"; url="$BASE_URL/$i.apk"
-    (
-      code=$(curl -sL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$f" -w '%{http_code}' "$url" </dev/null)
-      echo "$code" > "$WORK/$i.code"
-    ) &
+  APK_IDS=(); APK_TYPES=(); APK_FILES=()
+
+  id=1
+  for ((n=1; n<=VNG_COUNT; n++)); do
+    APK_IDS+=("$id"); APK_TYPES+=("vng"); APK_FILES+=("${n}vng.apk"); id=$((id+1))
   done
-  wait
-  say "Đã tải xong toàn bộ. Bắt đầu cài đặt tuần tự..."
+  for ((n=1; n<=QT_COUNT; n++)); do
+    APK_IDS+=("$id"); APK_TYPES+=("qt"); APK_FILES+=("${n}qt.apk"); id=$((id+1))
+  done
 
-  # CÀI ĐẶT TUẦN TỰ
-  echo
-  for ((i=1; i<=COUNT; i++)); do
-    f="$WORK/$i.apk"
-    code=$(cat "$WORK/$i.code" 2>/dev/null)
-    printf "[%s/%s] Cài %s.apk ... " "$i" "$COUNT" "$i"
+  say "Tải $TOTAL APK song song (tối đa 3 luồng)..."
+  pids=()
+  for idx in "${!APK_IDS[@]}"; do
+    id="${APK_IDS[$idx]}"
+    filename="${APK_FILES[$idx]}"
+    ( download_one "$id" "$WORK/$id.apk" "$BASE_URL/$filename" ) &
+    pids+=("$!")
+    if ((${#pids[@]} >= 3)); then
+      wait "${pids[0]}" || true
+      pids=("${pids[@]:1}")
+    fi
+  done
+  for pid in "${pids[@]}"; do wait "$pid" || true; done
 
-    if [ "$code" = "404" ]; then
-      rm -f "$f"
-      echo "không có file"
-      if [ "$i" = "1" ]; then
-        warn "Không thấy 1.apk: kiểm tra lại GH_USER / GH_REPO / GH_TAG và repo phải để Public."
-      fi
-      STOPPED_AT="$i"
-      break
-    elif [ "$code" != "200" ] || [ ! -s "$f" ]; then
-      rm -f "$f"
-      echo "lỗi tải (HTTP $code)"
-      FAIL_LIST+=("$i (tải lỗi)")
-      continue
+  say "Bắt đầu cài đặt theo ID toàn cục..."
+  for idx in "${!APK_IDS[@]}"; do
+    id="${APK_IDS[$idx]}"
+    type="${APK_TYPES[$idx]}"
+    filename="${APK_FILES[$idx]}"
+    f="$WORK/$id.apk"
+    code=$(cat "$WORK/$id.status" 2>/dev/null)
+
+    printf '[Clone %s - %s] Cài %s... ' "$id" "$type" "$filename"
+    if [[ "$code" != "200" || ! -s "$f" ]]; then
+      echo "lỗi tải (HTTP ${code:-?})"; FAIL_LIST+=("$id/$type tải lỗi"); continue
     fi
 
-    before=$(rsu "pm list packages" | tr -d '\r' | sort)
-    if install_apk "$f" "$i"; then
-      after=$(rsu "pm list packages" | tr -d '\r' | sort)
-      pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
-      if [ -z "$pkgname" ] && command -v aapt >/dev/null 2>&1; then
-        pkgname=$(aapt dump badging "$f" </dev/null 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+    pkgname=""
+    if command -v aapt >/dev/null 2>&1; then
+      pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+    fi
+    if [[ -z "$pkgname" ]]; then
+      before=$(rsu "pm list packages" | tr -d '\r' | sort)
+      if install_apk "$f" "$id"; then
+        after=$(rsu "pm list packages" | tr -d '\r' | sort)
+        pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
       fi
-      PKG_MAP[$i]="$pkgname"
-      echo "OK"; OK_LIST+=("$i"); rm -f "$f"
     else
-      echo "lỗi cài"; FAIL_LIST+=("$i (cài lỗi)")
+      install_apk "$f" "$id" || { echo "lỗi cài"; FAIL_LIST+=("$id/$type cài lỗi"); rm -f "$f"; continue; }
     fi
+
+    if [[ -n "$pkgname" ]]; then
+      echo "OK"
+      OK_LIST+=("$id")
+      PKG_MAP[$id]="$pkgname"
+      TYPE_MAP[$id]="$type"
+    else
+      echo "không đọc được package"
+      FAIL_LIST+=("$id/$type không đọc package")
+    fi
+    rm -f "$f"
   done
 
-  DELTA_MSG="Config Delta: bỏ qua (không nhập key)"
-  if [ -n "$BANANA_KEY" ]; then
-    if make_delta_config; then DELTA_MSG="Config Delta: đã tạo"; else DELTA_MSG="Config Delta: TẠO LỖI"; fi
+  # Delta config
+  echo
+  printf 'Cài cấu hình Banana vào Delta AutoExecute? [Y/N] (Enter=bỏ qua): '
+  read -r banana_choice </dev/tty
+  DELTA_MSG="Config Banana: đã bỏ qua"
+  if [[ "$banana_choice" =~ ^[Yy]$ ]]; then
+    if [[ -n "$BANANA_KEY" ]]; then
+      if make_delta_config; then DELTA_MSG="Config Banana: đã chép vào Delta"
+      else DELTA_MSG="Config Banana: không chép được"; fi
+    else DELTA_MSG="Config Banana: thiếu key"; fi
   fi
 
-  LOGIN_MSG="Login Roblox: bỏ qua"
-  if [ ${#OK_LIST[@]} -gt 0 ]; then
-    write_cookie_script
+  LOGIN_VNG_MSG="Login VNG: chưa dán"
+  LOGIN_QT_MSG="Login QT: chưa dán"
+
+  if ((${#OK_LIST[@]})); then
     init_apps_data
-    inject_cookies_interactive
+
+    # Đếm số clone OK theo từng loại
+    local vng_n=0 qt_n=0
+    for id in "${OK_LIST[@]}"; do
+      case "${TYPE_MAP[$id]:-}" in
+        vng) vng_n=$((vng_n+1)) ;;
+        qt)  qt_n=$((qt_n+1)) ;;
+      esac
+    done
+
+    if (( vng_n > 0 || qt_n > 0 )); then
+      write_cookie_script
+
+      if (( vng_n > 0 )); then
+        echo
+        printf 'Dán cookie Roblox VNG vào %d clone VNG? [Y/N] (Enter=bỏ qua): ' "$vng_n"
+        read -r c </dev/tty
+        if [[ "$c" =~ ^[Yy]$ ]]; then
+          inject_cookies_for_type "vng"
+        else
+          LOGIN_VNG_MSG="Login VNG: bỏ qua"
+        fi
+      fi
+
+      if (( qt_n > 0 )); then
+        echo
+        printf 'Dán cookie Roblox QT vào %d clone QT? [Y/N] (Enter=bỏ qua): ' "$qt_n"
+        read -r c </dev/tty
+        if [[ "$c" =~ ^[Yy]$ ]]; then
+          inject_cookies_for_type "qt"
+        else
+          LOGIN_QT_MSG="Login QT: bỏ qua"
+        fi
+      fi
+    fi
   fi
 
-  printf '\a'
+  echo
   echo "=================================================="
-  say "XONG!"
-  echo "  Cài thành công : ${#OK_LIST[@]} clone"
-  if [ ${#FAIL_LIST[@]} -gt 0 ]; then warn "Lỗi: ${FAIL_LIST[*]}"; fi
-  echo "  $QB_MSG"
-  echo "  $DELTA_MSG"
-  echo "  $LOGIN_MSG"
+  say "HOÀN TẤT"
+  echo "Cài thành công: ${#OK_LIST[@]}/$TOTAL clone"
+  ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"
+  echo "$QB_MSG"
+  echo "$DELTA_MSG"
+  echo "$LOGIN_VNG_MSG"
+  echo "$LOGIN_QT_MSG"
+  echo "Log: $LOG"
   echo "=================================================="
 }
 
