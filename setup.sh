@@ -65,7 +65,7 @@ setup_termux_packages() {
   done
 
   export DEBIAN_FRONTEND=noninteractive
-  say "Đang cập nhật danh sách gói (không nâng cấp toàn bộ hệ thống)..."
+  say "Đang cập nhật danh sách gói..."
   pkg update -y >>"$LOG" 2>&1 || warn "pkg update gặp lỗi. Sẽ thử tiếp tục."
 
   local missing=() p
@@ -74,11 +74,10 @@ setup_termux_packages() {
   done
   if ((${#missing[@]})); then
     say "Chỉ cài các gói còn thiếu: ${missing[*]}"
-    pkg install -y "${missing[@]}" >>"$LOG" 2>&1 || warn "Một số gói chưa cài được. Xem: $LOG"
+    pkg install -y "${missing[@]}" >>"$LOG" 2>&1 || warn "Một số gói chưa cài được."
   else
     say "Các thư viện cần thiết đã có đủ, bỏ qua cài đặt."
   fi
-
   command -v curl >/dev/null 2>&1 || { err "Không có curl."; return 1; }
 }
 
@@ -394,7 +393,6 @@ main() {
   TOTAL=$((VNG_COUNT + QT_COUNT))
   (( TOTAL == 0 )) && { err "Bạn chưa chọn APK nào."; return 1; }
 
-  # QuickBubble
   echo
   QB_MSG="QuickBubble: chưa cài"
   qb="$WORK/QuickBubble.apk"
@@ -435,7 +433,7 @@ main() {
   done
   for pid in "${pids[@]}"; do wait "$pid" || true; done
 
-  say "Bắt đầu cài đặt theo ID toàn cục..."
+  say "Bắt đầu cài đặt..."
   for idx in "${!APK_IDS[@]}"; do
     id="${APK_IDS[$idx]}"
     type="${APK_TYPES[$idx]}"
@@ -448,33 +446,33 @@ main() {
       echo "lỗi tải (HTTP ${code:-?})"; FAIL_LIST+=("$id/$type tải lỗi"); continue
     fi
 
-    pkgname=""
-    if command -v aapt >/dev/null 2>&1; then
-      pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
-    fi
-    if [[ -z "$pkgname" ]]; then
-      before=$(rsu "pm list packages" | tr -d '\r' | sort)
-      if install_apk "$f" "$id"; then
-        after=$(rsu "pm list packages" | tr -d '\r' | sort)
-        pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
+    # === SỬA LẠI LOGIC LẤY PACKAGE NAME Y NHƯ CODE CŨ ===
+    before=$(rsu "pm list packages" | tr -d '\r' | sort)
+    if install_apk "$f" "$id"; then
+      after=$(rsu "pm list packages" | tr -d '\r' | sort)
+      pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
+      
+      # Fallback sang aapt nếu không tìm thấy
+      if [ -z "$pkgname" ] && command -v aapt >/dev/null 2>&1; then
+        pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+      fi
+      
+      if [[ -n "$pkgname" ]]; then
+        echo "OK"
+        OK_LIST+=("$id")
+        PKG_MAP[$id]="$pkgname"
+        TYPE_MAP[$id]="$type"
+      else
+        echo "không đọc được package"
+        FAIL_LIST+=("$id/$type không đọc package")
       fi
     else
-      install_apk "$f" "$id" || { echo "lỗi cài"; FAIL_LIST+=("$id/$type cài lỗi"); rm -f "$f"; continue; }
-    fi
-
-    if [[ -n "$pkgname" ]]; then
-      echo "OK"
-      OK_LIST+=("$id")
-      PKG_MAP[$id]="$pkgname"
-      TYPE_MAP[$id]="$type"
-    else
-      echo "không đọc được package"
-      FAIL_LIST+=("$id/$type không đọc package")
+      echo "lỗi cài"
+      FAIL_LIST+=("$id/$type cài lỗi")
     fi
     rm -f "$f"
   done
 
-  # Delta config
   echo
   printf 'Cài cấu hình Banana vào Delta AutoExecute? [Y/N] (Enter=bỏ qua): '
   read -r banana_choice </dev/tty
@@ -492,7 +490,6 @@ main() {
   if ((${#OK_LIST[@]})); then
     init_apps_data
 
-    # Đếm số clone OK theo từng loại
     local vng_n=0 qt_n=0
     for id in "${OK_LIST[@]}"; do
       case "${TYPE_MAP[$id]:-}" in
