@@ -1,5 +1,8 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # SETUP CLONE APK - tối ưu Termux / UGPhone
+# APK release: 1vng.apk, 2vng.apk... và 1qt.apk, 2qt.apk...
+# Clone ID cấp liên tục: VNG trước, QT sau.
+# Hỗ trợ dán cookie Roblox riêng cho VNG và QT.
 
 GH_USER="maigiakien5812-cpu"
 GH_REPO="Settup-clone."
@@ -174,10 +177,21 @@ read_cookies_interactive() {
 
   echo
   printf "%b======================================================%b\n" "$YLW" "$RST"
-  say "HÃY DÁN COOKIE VÀO BÊN DƯỚI (Ấn Enter 3 lần để chạy)"
+  say "DÁN COOKIE BÊN DƯỚI:"
+  say " - Dán xong ấn Enter 3 lần liên tiếp để chạy."
+  say " - Nếu KHÔNG MUỐN DÁN, chỉ cần ấn Enter 1 lần để bỏ qua."
   printf "%b======================================================%b\n" "$YLW" "$RST"
   echo
-  
+
+  # Đọc dòng đầu tiên. Nếu rỗng luôn -> Bỏ qua
+  IFS= read -r line </dev/tty || line=""
+  line=$(printf '%s' "$line" | tr -d '\r')
+  if [ -z "$line" ]; then
+     return 1 
+  fi
+  raw_input+="$line"$'\n'
+
+  # Đọc các dòng tiếp theo cho đến khi gặp 3 dòng trống
   while IFS= read -r line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | tr -d '\r')
     if [ -z "$line" ]; then
@@ -189,7 +203,6 @@ read_cookies_interactive() {
     raw_input+="$line"$'\n'
   done </dev/tty
 
-  # Tự động tách nếu dán dính liền nhau
   raw_input=$(printf '%s' "$raw_input" | sed 's/_|WARNING/\n_|WARNING/g')
 
   while IFS= read -r line; do
@@ -262,28 +275,25 @@ inject_cookies_for_type() {
   done
   if (( ${#clones[@]} == 0 )); then return; fi
 
-  local c=""
-  while true; do
-    echo
-    printf "Dán cookie Roblox %s vào %d clone %s? [Y/N] (Enter=bỏ qua): " "${type^^}" "${#clones[@]}" "${type^^}"
-    read -r c </dev/tty
-    if [[ -z "$c" || "$c" =~ ^[Nn]$ ]]; then
-       [[ "$type" == "vng" ]] && LOGIN_VNG_MSG="Login VNG: bỏ qua" || LOGIN_QT_MSG="Login QT: bỏ qua"
-       return
-    fi
-    if [[ "$c" =~ ^[Yy]$ ]]; then break; fi
-    warn "Vui lòng chỉ nhập Y hoặc N (hoặc Enter để bỏ qua), không dán cookie vào đây!"
-  done
-
-  say "=== BẮT ĐẦU DÁN COOKIE CHO $type ==="
+  echo
+  say "=== TIẾN HÀNH DÁN COOKIE CHO $type (${#clones[@]} clone) ==="
+  
+  # Gọi hàm dán trực tiếp, không hỏi Y/N nữa
   if ! read_cookies_interactive; then
+    if [[ "$type" == "vng" ]]; then
+      LOGIN_VNG_MSG="Login VNG: bỏ qua"
+    else
+      LOGIN_QT_MSG="Login QT: bỏ qua"
+    fi
     return
   fi
+  
   if (( ${#VALID_COOKIES[@]} == 0 )); then
     err "Toàn bộ cookie $type đều chết. Bỏ qua."
     return
   fi
 
+  say "Đang ghi cookie vào clone..."
   for id in "${clones[@]}"; do
     if (( idx >= ${#VALID_COOKIES[@]} )); then
       warn "Clone $id: Hết cookie sống để gán."
@@ -478,7 +488,7 @@ main() {
   done
 
   echo
-  printf 'Cài cấu hình Banana vào Delta AutoExecute? [Y/N] (Enter=bỏ qua): '
+  printf 'Cài cấu hình Banana vào Delta AutoExecute? (Nhập "y" để đồng ý, Enter để bỏ qua): '
   read -r banana_choice </dev/tty
   DELTA_MSG="Config Banana: đã bỏ qua"
   if [[ "$banana_choice" =~ ^[Yy]$ ]]; then
@@ -488,8 +498,8 @@ main() {
     else DELTA_MSG="Config Banana: thiếu key"; fi
   fi
 
-  LOGIN_VNG_MSG="Login VNG: chưa dán"
-  LOGIN_QT_MSG="Login QT: chưa dán"
+  LOGIN_VNG_MSG="Login VNG: bỏ qua"
+  LOGIN_QT_MSG="Login QT: bỏ qua"
 
   if ((${#OK_LIST[@]})); then
     init_apps_data
@@ -505,6 +515,7 @@ main() {
     if (( vng_n > 0 || qt_n > 0 )); then
       write_cookie_script
 
+      # Vào thẳng phần dán cookie, nếu ấn Enter luôn thì nó sẽ bỏ qua
       if (( vng_n > 0 )); then
         inject_cookies_for_type "vng"
       fi
