@@ -176,17 +176,17 @@ read_cookies_interactive() {
   local all=()
   VALID_COOKIES=()
 
-  say "Dán danh sách cookie vào. Dán xong, ấn Enter 2 lần để chạy."
+  say "Dán danh sách cookie vào. Dán xong, ấn Enter 3 lần liên tiếp để chạy."
   echo
   while IFS= read -r line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | tr -d '\r')
     if [ -z "$line" ]; then
       empty_count=$((empty_count+1))
-      [ "$empty_count" -ge 2 ] && break
+      [ "$empty_count" -ge 3 ] && break
     else
       empty_count=0
     fi
-    raw_input+="$line"
+    raw_input+="$line"$'\n'
   done </dev/tty
 
   raw_input=$(printf '%s' "$raw_input" | sed 's/_|WARNING/\n_|WARNING/g')
@@ -226,8 +226,9 @@ inject_cookie_db() {
   local dir="/data/data/$pkg" db="${DB_MAP[$i]:-}"
   local tmp="$WORK/cookies_$i.db" res uid gid
 
+  # Tìm file Cookies dựa trên tên package thực tế đã lấy được
   if [ -z "$db" ] || ! rsu "[ -f '$db' ] && echo yes" | grep -q yes; then
-    db=$(rsu "find /data/data/$pkg -type f -name Cookies 2>/dev/null" | head -1 | tr -d '\r')
+    db=$(rsu "find /data/data/$pkg /data/user/0/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
   fi
   if [ -z "$db" ] || ! rsu "[ -f '$db' ] && echo yes" | grep -q yes; then
     return 2
@@ -280,7 +281,7 @@ inject_cookies_for_type() {
   say "Ghi cookie vào ${#clones[@]} clone $type..."
   for id in "${clones[@]}"; do
     if (( idx >= ${#VALID_COOKIES[@]} )); then
-      warn "Hết cookie sống cho clone $id."
+      warn "Clone $id: Hết cookie sống để gán."
       count_fail=$((count_fail+1)); continue
     fi
     pkg="${PKG_MAP[$id]:-}"
@@ -319,9 +320,9 @@ init_apps_data() {
     pkg="${PKG_MAP[$id]:-}"
     [[ -z "$pkg" ]] && continue
 
-    db=$(rsu "find /data/data/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
+    db=$(rsu "find /data/data/$pkg /data/user/0/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
     if [[ -n "$db" ]]; then
-      say "Clone $id: đã có thư mục dữ liệu."
+      say "Clone $id ($pkg): Đã có data sẵn."
       DB_MAP[$id]="$db"; continue
     fi
 
@@ -334,9 +335,9 @@ init_apps_data() {
     fi
 
     wait_time=0
-    while (( wait_time < 18 )); do
+    while (( wait_time < 15 )); do
       sleep 1; wait_time=$((wait_time+1))
-      db=$(rsu "find /data/data/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
+      db=$(rsu "find /data/data/$pkg /data/user/0/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
       [[ -n "$db" ]] && break
     done
 
@@ -344,9 +345,11 @@ init_apps_data() {
     sleep 1
     rsu "am start -n com.termux/.app.TermuxActivity" >/dev/null
     if [[ -n "$db" ]]; then
-      DB_MAP[$id]="$db"; printf 'OK\n'
+      DB_MAP[$id]="$db"
+      printf 'OK\n'
+      say "  -> Đã tìm thấy Data tại: $db"
     else
-      printf 'Chưa thấy Cookies (có thể login thủ công sau).\n'
+      printf 'Chưa thấy Cookies (có thể do app chưa kịp tạo).\n'
     fi
   done
 
@@ -446,25 +449,27 @@ main() {
       echo "lỗi tải (HTTP ${code:-?})"; FAIL_LIST+=("$id/$type tải lỗi"); continue
     fi
 
-    # === SỬA LẠI LOGIC LẤY PACKAGE NAME Y NHƯ CODE CŨ ===
-    before=$(rsu "pm list packages" | tr -d '\r' | sort)
+    # 1. Lấy tên package từ file APK bằng aapt (nhanh và chính xác nhất cho app clone)
+    pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+    
+    # 2. Cài đặt app
     if install_apk "$f" "$id"; then
-      after=$(rsu "pm list packages" | tr -d '\r' | sort)
-      pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
-      
-      # Fallback sang aapt nếu không tìm thấy
-      if [ -z "$pkgname" ] && command -v aapt >/dev/null 2>&1; then
-        pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+      # Nếu aapt không đọc được, dùng phương pháp so sánh trước/sau khi cài
+      if [[ -z "$pkgname" ]]; then
+        before=$(rsu "pm list packages" | tr -d '\r' | sort)
+        after=$(rsu "pm list packages" | tr -d '\r' | sort)
+        pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
       fi
       
       if [[ -n "$pkgname" ]]; then
         echo "OK"
+        say "  -> Đã lấy tên Package: $pkgname"
         OK_LIST+=("$id")
         PKG_MAP[$id]="$pkgname"
         TYPE_MAP[$id]="$type"
       else
-        echo "không đọc được package"
-        FAIL_LIST+=("$id/$type không đọc package")
+        echo "Lỗi: Không đọc được tên Package."
+        FAIL_LIST+=("$id/$type không có package")
       fi
     else
       echo "lỗi cài"
