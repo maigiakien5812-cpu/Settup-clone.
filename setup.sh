@@ -1,8 +1,7 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # SETUP CLONE APK - tối ưu Termux / UGPhone
 # APK release: 1.apk, 2.apk... (Delta) và 1a.apk, 2a.apk... (ArceusX)
-# Clone ID cấp liên tục: Delta trước, ArceusX sau.
-# Hỗ trợ dán cookie Roblox, thêm script tùy chỉnh.
+# Hỗ trợ dán cookie Roblox (chỉ Delta), thêm script tùy chỉnh (Delta & ArceusX).
 
 GH_USER="maigiakien5812-cpu"
 GH_REPO="Settup-clone."
@@ -114,8 +113,44 @@ LUA
   rm -rf "$stage"; return 1
 }
 
+# Hàm tự động tìm đường dẫn AutoExecute của ArceusX
+find_arceus_autoexec() {
+  local paths=(
+    "/storage/emulated/0/Arceus X/Workspace/autoexec"
+    "/storage/emulated/0/ArceusX/Workspace/autoexec"
+    "/storage/emulated/0/Arceus X/autoexec"
+    "/storage/emulated/0/ArceusX/autoexec"
+    "/sdcard/Arceus X/Workspace/autoexec"
+    "/sdcard/ArceusX/Workspace/autoexec"
+  )
+  
+  # Quét tìm thư mục có tên chứa "arceus" và "autoexec"
+  local found
+  found=$(find /storage/emulated/0 /sdcard -maxdepth 4 -type d -iname "autoexec" 2>/dev/null | grep -i "arceus" | head -1)
+  if [ -n "$found" ]; then
+    echo "$found"
+    return 0
+  fi
+  
+  for p in "${paths[@]}"; do
+     if [ -d "$p" ]; then echo "$p"; return 0; fi
+  done
+  
+  # Nếu không thấy, mà máy có cài app arceus thì tạo đường dẫn mặc định
+  if rsu "pm list packages" | grep -qi "arceus"; then
+      local def_dir="/storage/emulated/0/Arceus X/Workspace/autoexec"
+      rsu "mkdir -p '$def_dir'"
+      echo "$def_dir"
+      return 0
+  fi
+  return 1
+}
+
 add_custom_scripts() {
   local count=1
+  local arceus_path
+  arceus_path=$(find_arceus_autoexec)
+
   while true; do
     echo
     printf "%b======================================================%b\n" "$YLW" "$RST"
@@ -126,8 +161,6 @@ add_custom_scripts() {
     echo
 
     local line empty_count=0 raw_input=""
-    
-    # Đọc dòng đầu tiên. Nếu trống luôn -> Bỏ qua
     IFS= read -r line </dev/tty || line=""
     line=$(printf '%s' "$line" | tr -d '\r')
     
@@ -136,7 +169,6 @@ add_custom_scripts() {
     fi
     raw_input+="$line"$'\n'
     
-    # Đọc các dòng tiếp theo cho đến khi gặp 3 dòng trống
     while IFS= read -r line || [ -n "$line" ]; do
       line=$(printf '%s' "$line" | tr -d '\r')
       if [ -z "$line" ]; then
@@ -152,19 +184,31 @@ add_custom_scripts() {
       local stage="$WORK/custom_script_$count.txt"
       printf '%s' "$raw_input" > "$stage"
       
-      local saved=0
+      local saved_delta=0 saved_arceus=0
+      
+      # Lưu vào Delta
       for base in /storage/emulated/0 /sdcard; do
         if rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$stage' '$base/Delta/Autoexecute/custom_$count.txt'" >>"$LOG"; then
           if rsu "test -f '$base/Delta/Autoexecute/custom_$count.txt' && echo OK" | grep -q OK; then
-            say "Đã lưu script tùy chỉnh vào: $base/Delta/Autoexecute/custom_$count.txt"
-            saved=1
+            say "Đã lưu script vào Delta: $base/Delta/Autoexecute/custom_$count.txt"
+            saved_delta=1
             break
           fi
         fi
       done
-      if [ "$saved" -eq 0 ]; then
-        warn "Không lưu được script tùy chỉnh (lỗi quyền)."
+
+      # Lưu vào ArceusX (nếu tìm thấy đường dẫn)
+      if [ -n "$arceus_path" ]; then
+        if rsu "cp '$stage' '$arceus_path/custom_$count.txt'" >>"$LOG"; then
+          say "Đã lưu script vào ArceusX: $arceus_path/custom_$count.txt"
+          saved_arceus=1
+        fi
       fi
+
+      if [ "$saved_delta" -eq 0 ] && [ "$saved_arceus" -eq 0 ]; then
+        warn "Không lưu được script tùy chỉnh (lỗi quyền hoặc không tìm thấy thư mục)."
+      fi
+      
       rm -f "$stage"
       count=$((count+1))
     fi
@@ -310,6 +354,8 @@ inject_cookie_db() {
 
   rsu "am force-stop '$pkg'" >/dev/null
   sleep 1
+  rsu "rm -f '$db-journal' '$db-wal' '$db-shm'" >/dev/null
+  
   rm -f "$tmp"
   rsu "cp '$db' '$tmp' && chown $(id -u):$(id -g) '$tmp' && chmod 600 '$tmp'" >>"$LOG"
   res=$(python "$WORK/inject_cookie.py" "$tmp" "$cookie" </dev/null 2>>"$LOG")
@@ -321,7 +367,7 @@ inject_cookie_db() {
   [ -z "$uid" ] && uid="10000"
   [ -z "$gid" ] && gid="10000"
 
-  rsu "rm -f '$db' '$db-journal' '$db-wal' '$db-shm'" >>"$LOG"
+  rsu "rm -f '$db'" >>"$LOG"
   rsu "cp '$tmp' '$db'" >>"$LOG"
   rsu "chown $uid:$gid '$db' && chmod 600 '$db'" >>"$LOG"
   rsu "restorecon '$db'" >/dev/null
@@ -329,29 +375,24 @@ inject_cookie_db() {
   return 0
 }
 
-inject_cookies_for_type() {
-  local type="$1"
+inject_cookies_for_delta() {
   local clones=() id ck idx=0 count_ok=0 count_fail=0 pkg
 
   for id in "${OK_LIST[@]}"; do
-    [[ "${TYPE_MAP[$id]:-}" == "$type" ]] && clones+=("$id")
+    [[ "${TYPE_MAP[$id]:-}" == "delta" ]] && clones+=("$id")
   done
   if (( ${#clones[@]} == 0 )); then return; fi
 
   echo
-  say "=== TIẾN HÀNH DÁN COOKIE CHO $type (${#clones[@]} clone) ==="
+  say "=== TIẾN HÀNH DÁN COOKIE CHO DELTA (${#clones[@]} clone) ==="
   
   if ! read_cookies_interactive; then
-    if [[ "$type" == "delta" ]]; then
-      LOGIN_DELTA_MSG="Login Delta: bỏ qua"
-    else
-      LOGIN_ARCEUS_MSG="Login ArceusX: bỏ qua"
-    fi
+    LOGIN_DELTA_MSG="Login Delta: bỏ qua"
     return
   fi
   
   if (( ${#VALID_COOKIES[@]} == 0 )); then
-    err "Toàn bộ cookie $type đều chết. Bỏ qua."
+    err "Toàn bộ cookie Delta đều chết. Bỏ qua."
     return
   fi
 
@@ -364,7 +405,7 @@ inject_cookies_for_type() {
     pkg="${PKG_MAP[$id]:-}"
     ck="${VALID_COOKIES[$idx]}"
     idx=$((idx+1))
-    printf '[Clone %s - %s] Ghi cookie... ' "$id" "$type"
+    printf '[Clone %s - Delta] Ghi cookie... ' "$id"
     inject_cookie_db "$pkg" "$ck" "$id"; rc=$?
     case $rc in
       0) echo "OK"; count_ok=$((count_ok+1)) ;;
@@ -373,11 +414,7 @@ inject_cookies_for_type() {
     esac
   done
 
-  if [[ "$type" == "delta" ]]; then
-    LOGIN_DELTA_MSG="Login Delta: $count_ok/${#clones[@]} clone"
-  else
-    LOGIN_ARCEUS_MSG="Login ArceusX: $count_ok/${#clones[@]} clone"
-  fi
+  LOGIN_DELTA_MSG="Login Delta: $count_ok/${#clones[@]} clone"
 }
 
 init_apps_data() {
@@ -563,41 +600,21 @@ main() {
   add_custom_scripts
 
   LOGIN_DELTA_MSG="Login Delta: bỏ qua"
-  LOGIN_ARCEUS_MSG="Login ArceusX: bỏ qua"
+  LOGIN_ARCEUS_MSG="Login ArceusX: TỰ ĐĂNG NHẬP THỦ CÔNG"
 
   if ((${#OK_LIST[@]})); then
     init_apps_data
 
-    local delta_n=0 arceus_n=0
+    local delta_n=0
     for id in "${OK_LIST[@]}"; do
-      case "${TYPE_MAP[$id]:-}" in
-        delta)  delta_n=$((delta_n+1)) ;;
-        arceus) arceus_n=$((arceus_n+1)) ;;
-      esac
+      [[ "${TYPE_MAP[$id]:-}" == "delta" ]] && delta_n=$((delta_n+1))
     done
 
-    if (( delta_n > 0 || arceus_n > 0 )); then
+    if (( delta_n > 0 )); then
       write_cookie_script
-      if (( delta_n > 0 )); then
-        inject_cookies_for_type "delta"
-      fi
-      if (( arceus_n > 0 )); then
-        inject_cookies_for_type "arceus"
-      fi
+      inject_cookies_for_delta
     fi
   fi
 
   echo
-  echo "=================================================="
-  say "HOÀN TẤT"
-  echo "Cài thành công: ${#OK_LIST[@]}/$TOTAL clone"
-  ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"
-  echo "$QB_MSG"
-  echo "$DELTA_MSG"
-  echo "$LOGIN_DELTA_MSG"
-  echo "$LOGIN_ARCEUS_MSG"
-  echo "Log: $LOG"
-  echo "=================================================="
-}
-
-main "$@"
+  
