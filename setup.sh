@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # SETUP CLONE APK - tối ưu Termux / UGPhone
-# APK release: 1.apk, 2.apk... (Delta) và 1a.apk, 2a.apk... (ArceusX)
+# APK release: 1.apk (Delta), 1qt.apk (ArceusX QT), 1vng.apk (ArceusX VNG)
 # Hỗ trợ dán cookie Roblox (chỉ Delta), thêm script tùy chỉnh (Delta & ArceusX).
 
 GH_USER="maigiakien5812-cpu"
@@ -113,7 +113,6 @@ LUA
   rm -rf "$stage"; return 1
 }
 
-# Hàm tự động tìm đường dẫn AutoExecute của ArceusX
 find_arceus_autoexec() {
   local paths=(
     "/storage/emulated/0/Arceus X/Workspace/autoexec"
@@ -124,7 +123,6 @@ find_arceus_autoexec() {
     "/sdcard/ArceusX/Workspace/autoexec"
   )
   
-  # Quét tìm thư mục có tên chứa "arceus" và "autoexec"
   local found
   found=$(find /storage/emulated/0 /sdcard -maxdepth 4 -type d -iname "autoexec" 2>/dev/null | grep -i "arceus" | head -1)
   if [ -n "$found" ]; then
@@ -136,7 +134,6 @@ find_arceus_autoexec() {
      if [ -d "$p" ]; then echo "$p"; return 0; fi
   done
   
-  # Nếu không thấy, mà máy có cài app arceus thì tạo đường dẫn mặc định
   if rsu "pm list packages" | grep -qi "arceus"; then
       local def_dir="/storage/emulated/0/Arceus X/Workspace/autoexec"
       rsu "mkdir -p '$def_dir'"
@@ -186,7 +183,6 @@ add_custom_scripts() {
       
       local saved_delta=0 saved_arceus=0
       
-      # Lưu vào Delta
       for base in /storage/emulated/0 /sdcard; do
         if rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$stage' '$base/Delta/Autoexecute/custom_$count.txt'" >>"$LOG"; then
           if rsu "test -f '$base/Delta/Autoexecute/custom_$count.txt' && echo OK" | grep -q OK; then
@@ -197,7 +193,6 @@ add_custom_scripts() {
         fi
       done
 
-      # Lưu vào ArceusX (nếu tìm thấy đường dẫn)
       if [ -n "$arceus_path" ]; then
         if rsu "cp '$stage' '$arceus_path/custom_$count.txt'" >>"$LOG"; then
           say "Đã lưu script vào ArceusX: $arceus_path/custom_$count.txt"
@@ -502,9 +497,12 @@ main() {
   echo
   ask_count "Bạn muốn tải bao nhiêu Delta? (Enter = bỏ qua): "
   DELTA_COUNT=$REPLY_COUNT
-  ask_count "Bạn muốn tải bao nhiêu ArceusX? (Enter = bỏ qua): "
-  ARCEUS_COUNT=$REPLY_COUNT
-  TOTAL=$((DELTA_COUNT + ARCEUS_COUNT))
+  ask_count "Bạn muốn tải bao nhiêu ArceusX (QT)? (Enter = bỏ qua): "
+  ARCEUS_QT_COUNT=$REPLY_COUNT
+  ask_count "Bạn muốn tải bao nhiêu ArceusX (VNG)? (Enter = bỏ qua): "
+  ARCEUS_VNG_COUNT=$REPLY_COUNT
+  
+  TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT))
   (( TOTAL == 0 )) && { err "Bạn chưa chọn APK nào."; return 1; }
 
   echo
@@ -529,8 +527,11 @@ main() {
   for ((n=1; n<=DELTA_COUNT; n++)); do
     APK_IDS+=("$id"); APK_TYPES+=("delta"); APK_FILES+=("${n}.apk"); id=$((id+1))
   done
-  for ((n=1; n<=ARCEUS_COUNT; n++)); do
-    APK_IDS+=("$id"); APK_TYPES+=("arceus"); APK_FILES+=("${n}a.apk"); id=$((id+1))
+  for ((n=1; n<=ARCEUS_QT_COUNT; n++)); do
+    APK_IDS+=("$id"); APK_TYPES+=("arceus_qt"); APK_FILES+=("${n}qt.apk"); id=$((id+1))
+  done
+  for ((n=1; n<=ARCEUS_VNG_COUNT; n++)); do
+    APK_IDS+=("$id"); APK_TYPES+=("arceus_vng"); APK_FILES+=("${n}vng.apk"); id=$((id+1))
   done
 
   say "Tải $TOTAL APK song song (tối đa 3 luồng)..."
@@ -600,8 +601,7 @@ main() {
   add_custom_scripts
 
   LOGIN_DELTA_MSG="Login Delta: bỏ qua"
-  LOGIN_ARCEUS_MSG="Login ArceusX: TỰ ĐĂNG NHẬP THỦ CÔNG"
-
+  
   if ((${#OK_LIST[@]})); then
     init_apps_data
 
@@ -617,4 +617,4 @@ main() {
   fi
 
   echo
-  
+  echo "==========
