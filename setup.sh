@@ -6,7 +6,7 @@ TARGET_SW=750
 PACKAGES=(curl wget git python nano tsu aapt)
 BASE_URL="https://github.com/${GH_USER}/${GH_REPO}/releases/download/${GH_TAG}"
 WORK="$HOME/clone_apks"
-TMP_ROOT="/data/local/tmp/clone_apks"
+TMP_ROOT="/data/local/tmp"
 LOG="$WORK/setup.log"
 BANANA_KEY="ef4d29d899ff8d487914fd0f"
 CONFIG_NAME="config kaitun banana.txt"
@@ -20,25 +20,48 @@ cleanup() { termux-wake-unlock >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 
 install_apk() {
-  local file="$1" label="$2" out size
-  out=$(rsu "cp '$file' '$TMP_ROOT/$label.apk' && chmod 644 '$TMP_ROOT/$label.apk' && pm install -r -g '$TMP_ROOT/$label.apk'")
-  printf '[%s] %s\n' "$label" "$out" >> "$LOG"
-  if grep -q 'Success' <<< "$out"; then rsu "rm -f '$TMP_ROOT/$label.apk'" >/dev/null; return 0; fi
+  local file="$1" label="$2" out size pkg
+  local tmp_apk="/data/local/tmp/clone_$label.apk"
+  
+  # Lấy tên package để gỡ bản cũ (tránh xung đột chữ ký)
+  pkg=$(aapt dump badging "$file" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+  if [ -n "$pkg" ]; then
+    rsu "pm uninstall $pkg" >/dev/null 2>&1
+  fi
+
+  # Copy sang tmp và ép quyền system
+  rsu "cp '$file' '$tmp_apk' && chmod 644 '$tmp_apk' && chown 1000:1000 '$tmp_apk'"
+  
+  # Cài với cờ -r (ghi đè), -d (hạ cấp), -t (app test)
+  out=$(rsu "pm install -r -g -d -t '$tmp_apk'")
+  if grep -q 'Success' <<< "$out"; then
+    rsu "rm -f '$tmp_apk'" >/dev/null
+    return 0
+  fi
+  
+  printf "\n%b[Lỗi cài đặt]: %s%b\n" "$RED" "$out" "$RST"
+  
+  # Phương án 2: Cài qua stdin
   size=$(stat -c%s "$file" 2>/dev/null)
-  out=$("$SU" -c "pm install -r -g -S $size" < "$file" 2>&1)
-  printf '[%s - stdin] %s\n' "$label" "$out" >> "$LOG"
-  rsu "rm -f '$TMP_ROOT/$label.apk'" >/dev/null
-  grep -q 'Success' <<< "$out"
+  out=$("$SU" -c "pm install -r -g -d -t -S $size" < "$file" 2>&1)
+  if grep -q 'Success' <<< "$out"; then
+    rsu "rm -f '$tmp_apk'" >/dev/null
+    return 0
+  fi
+  
+  printf "\n%b[Lỗi cài đặt 2]: %s%b\n" "$RED" "$out" "$RST"
+  rsu "rm -f '$tmp_apk'" >/dev/null
+  return 1
 }
 
 setup_termux_packages() {
-  say "Đang kiểm tra thư viện (chờ xíu)..."
+  say "Đang kiểm tra thư viện (vui lòng đợi)..."
   local missing=() p
   for p in "${PACKAGES[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if ((${#missing[@]})); then
     say "Tự động cài gói thiếu: ${missing[*]}"
     export DEBIAN_FRONTEND=noninteractive
-    pkg install -y "${missing[@]}" >>"$LOG" 2>&1 || warn "Lỗi cài gói, có thể bị ảnh hưởng."
+    pkg install -y "${missing[@]}" >>"$LOG" 2>&1
   fi
   command -v curl >/dev/null 2>&1 || { err "Không có curl."; return 1; }
 }
@@ -228,8 +251,6 @@ main() {
   SU=""; for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi; done
   if [[ -z "$SU" ]] || ! "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then err "Không có root."; return 1; fi
   
-  rsu "mkdir -p '$TMP_ROOT' && chmod 777 '$TMP_ROOT'"
-  
   say "Đã có root."
   SIZE=$(rsu "wm size" | grep -i physical | grep -oE '[0-9]+x[0-9]+' | head -1); [[ -z "$SIZE" ]] && SIZE=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | head -1)
   if [[ -n "$SIZE" ]]; then W=${SIZE%x*}; H=${SIZE#*x}; SMALL=$(( W < H ? W : H )); DPI=$(( SMALL * 160 / TARGET_SW )); rsu "wm density $DPI" >/dev/null; say "Đã chỉnh DPI $DPI."; fi
@@ -264,21 +285,15 @@ main() {
     printf '[Clone %s - %s] Cài %s... ' "$id" "$type" "$filename"
     if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
     
-    # Luôn lấy danh sách TRƯỚC KHI CÀI
     before=$(rsu "pm list packages" | tr -d '\r' | sort)
     
-    # Cài đặt
     if install_apk "$f" "$id"; then
-      # Lấy tên package qua aapt (nếu có)
       pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
-      
-      # Nếu aapt không đọc được, dùng so sánh pm list
       if [[ -z "$pkgname" ]]; then 
-        sleep 2 # Đợi 2 giây cho hệ thống cập nhật
+        sleep 2
         after=$(rsu "pm list packages" | tr -d '\r' | sort)
         pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
       fi
-      
       if [[ -n "$pkgname" ]]; then 
         echo "OK"; say "  -> Package: $pkgname"; OK_LIST+=("$id"); PKG_MAP[$id]="$pkgname"; TYPE_MAP[$id]="$type"
       else 
