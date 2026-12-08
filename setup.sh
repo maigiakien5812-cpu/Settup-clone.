@@ -238,7 +238,6 @@ main() {
   SU=""; for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi; done
   if [[ -z "$SU" ]] || ! "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then err "Không có root."; return 1; fi
   
-  # ĐÃ SỬA LỖI Ở ĐÂY: Tạo thư mục tạm bằng quyền Root
   rsu "mkdir -p '$TMP_ROOT' && chmod 777 '$TMP_ROOT'"
   
   say "Đã có root."
@@ -268,9 +267,17 @@ main() {
     id="${APK_IDS[$idx]}"; type="${APK_TYPES[$idx]}"; filename="${APK_FILES[$idx]}"; f="$WORK/$id.apk"; code=$(cat "$WORK/$id.status" 2>/dev/null)
     printf '[Clone %s - %s] Cài %s... ' "$id" "$type" "$filename"
     if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
+    
     pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+    
+    # SỬA LỖI Ở ĐÂY: Lấy danh sách TRƯỚC KHI CÀI
+    before=$(rsu "pm list packages" | tr -d '\r' | sort)
+    
     if install_apk "$f" "$id"; then
-      if [[ -z "$pkgname" ]]; then before=$(rsu "pm list packages" | tr -d '\r' | sort); after=$(rsu "pm list packages" | tr -d '\r' | sort); pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1); fi
+      if [[ -z "$pkgname" ]]; then 
+        after=$(rsu "pm list packages" | tr -d '\r' | sort)
+        pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
+      fi
       if [[ -n "$pkgname" ]]; then echo "OK"; say "  -> Package: $pkgname"; OK_LIST+=("$id"); PKG_MAP[$id]="$pkgname"; TYPE_MAP[$id]="$type"; else echo "Lỗi Package"; FAIL_LIST+=("$id/$type không package"); fi
     else echo "lỗi cài"; FAIL_LIST+=("$id/$type cài lỗi"); fi
     rm -f "$f"
