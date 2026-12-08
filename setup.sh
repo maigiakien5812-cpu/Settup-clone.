@@ -1,8 +1,8 @@
 #!/data/data/com.termux/files/usr/bin/bash
 # SETUP CLONE APK - tối ưu Termux / UGPhone
-# APK release: 1vng.apk, 2vng.apk... và 1qt.apk, 2qt.apk...
-# Clone ID cấp liên tục: VNG trước, QT sau.
-# Hỗ trợ dán cookie Roblox riêng cho VNG và QT.
+# APK release: 1.apk, 2.apk... (Delta) và 1a.apk, 2a.apk... (ArceusX)
+# Clone ID cấp liên tục: Delta trước, ArceusX sau.
+# Hỗ trợ dán cookie Roblox, thêm script tùy chỉnh.
 
 GH_USER="maigiakien5812-cpu"
 GH_REPO="Settup-clone."
@@ -48,6 +48,14 @@ install_apk() {
 }
 
 setup_termux_packages() {
+  echo
+  printf 'Bạn có muốn cài đặt/cập nhật các thư viện (curl, wget, python, aapt...)? (Y/n - Enter để đồng ý): '
+  read -r lib_choice </dev/tty
+  if [[ "$lib_choice" =~ ^[Nn]$ ]]; then
+    say "Đã bỏ qua bước cài đặt thư viện. Chuyển sang bước tiếp theo."
+    return 0
+  fi
+
   local mirror
   say "Chọn mirror Termux phù hợp..."
   local mirrors=(
@@ -106,37 +114,44 @@ LUA
   rm -rf "$stage"; return 1
 }
 
-# ============ TÍNH NĂNG THÊM SCRIPT TÙY CHỈNH ============
 add_custom_scripts() {
   local count=1
   while true; do
     echo
-    printf 'Bạn có muốn thêm script tùy chỉnh vào Delta AutoExecute? (Nhập "y" để thêm, Enter để bỏ qua): '
-    read -r choice </dev/tty
-    if [[ ! "$choice" =~ ^[Yy]$ ]]; then
-      break
+    printf "%b======================================================%b\n" "$YLW" "$RST"
+    say "DÁN SCRIPT TÙY CHỈNH VÀO BÊN DƯỚI:"
+    say " - Nếu KHÔNG MUỐN THÊM, chỉ cần ấn Enter 1 lần để bỏ qua."
+    say " - Nếu CÓ DÁN, dán xong ấn Enter 3 lần liên tiếp để LƯU."
+    printf "%b======================================================%b\n" "$YLW" "$RST"
+    echo
+
+    local line empty_count=0 raw_input=""
+    
+    # Đọc dòng đầu tiên. Nếu trống luôn -> Bỏ qua
+    IFS= read -r line </dev/tty || line=""
+    line=$(printf '%s' "$line" | tr -d '\r')
+    
+    if [ -z "$line" ]; then
+       break
     fi
-
-    echo
-    printf "%b======================================================%b\n" "$YLW" "$RST"
-    say "DÁN NỘI DUNG SCRIPT BÊN DƯỚI:"
-    say " - Dán xong, xuống dòng gõ chữ 'y' và ấn Enter để LƯU."
-    printf "%b======================================================%b\n" "$YLW" "$RST"
-    echo
-
-    local stage="$WORK/custom_script_$count.txt"
-    rm -f "$stage"
-    local line
+    raw_input+="$line"$'\n'
+    
+    # Đọc các dòng tiếp theo cho đến khi gặp 3 dòng trống
     while IFS= read -r line || [ -n "$line" ]; do
       line=$(printf '%s' "$line" | tr -d '\r')
-      # Dừng lại khi gặp dòng chỉ có chữ 'y' hoặc 'Y'
-      if [[ "$line" =~ ^[Yy]$ ]]; then
-        break
+      if [ -z "$line" ]; then
+        empty_count=$((empty_count+1))
+        [ "$empty_count" -ge 3 ] && break
+      else
+        empty_count=0
       fi
-      echo "$line" >> "$stage"
+      raw_input+="$line"$'\n'
     done </dev/tty
 
-    if [ -s "$stage" ]; then
+    if [ -n "$raw_input" ]; then
+      local stage="$WORK/custom_script_$count.txt"
+      printf '%s' "$raw_input" > "$stage"
+      
       local saved=0
       for base in /storage/emulated/0 /sdcard; do
         if rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$stage' '$base/Delta/Autoexecute/custom_$count.txt'" >>"$LOG"; then
@@ -150,9 +165,8 @@ add_custom_scripts() {
       if [ "$saved" -eq 0 ]; then
         warn "Không lưu được script tùy chỉnh (lỗi quyền)."
       fi
+      rm -f "$stage"
       count=$((count+1))
-    else
-      warn "Nội dung script rỗng, đã bỏ qua."
     fi
   done
 }
@@ -328,10 +342,10 @@ inject_cookies_for_type() {
   say "=== TIẾN HÀNH DÁN COOKIE CHO $type (${#clones[@]} clone) ==="
   
   if ! read_cookies_interactive; then
-    if [[ "$type" == "vng" ]]; then
-      LOGIN_VNG_MSG="Login VNG: bỏ qua"
+    if [[ "$type" == "delta" ]]; then
+      LOGIN_DELTA_MSG="Login Delta: bỏ qua"
     else
-      LOGIN_QT_MSG="Login QT: bỏ qua"
+      LOGIN_ARCEUS_MSG="Login ArceusX: bỏ qua"
     fi
     return
   fi
@@ -359,10 +373,10 @@ inject_cookies_for_type() {
     esac
   done
 
-  if [[ "$type" == "vng" ]]; then
-    LOGIN_VNG_MSG="Login VNG: $count_ok/${#clones[@]} clone"
+  if [[ "$type" == "delta" ]]; then
+    LOGIN_DELTA_MSG="Login Delta: $count_ok/${#clones[@]} clone"
   else
-    LOGIN_QT_MSG="Login QT: $count_ok/${#clones[@]} clone"
+    LOGIN_ARCEUS_MSG="Login ArceusX: $count_ok/${#clones[@]} clone"
   fi
 }
 
@@ -449,11 +463,11 @@ main() {
   setup_termux_packages || return 1
 
   echo
-  ask_count "Bạn muốn tải bao nhiêu Roblox VNG? (Enter = bỏ qua): "
-  VNG_COUNT=$REPLY_COUNT
-  ask_count "Bạn muốn tải bao nhiêu Roblox quốc tế? (Enter = bỏ qua): "
-  QT_COUNT=$REPLY_COUNT
-  TOTAL=$((VNG_COUNT + QT_COUNT))
+  ask_count "Bạn muốn tải bao nhiêu Delta? (Enter = bỏ qua): "
+  DELTA_COUNT=$REPLY_COUNT
+  ask_count "Bạn muốn tải bao nhiêu ArceusX? (Enter = bỏ qua): "
+  ARCEUS_COUNT=$REPLY_COUNT
+  TOTAL=$((DELTA_COUNT + ARCEUS_COUNT))
   (( TOTAL == 0 )) && { err "Bạn chưa chọn APK nào."; return 1; }
 
   echo
@@ -475,11 +489,11 @@ main() {
   APK_IDS=(); APK_TYPES=(); APK_FILES=()
 
   id=1
-  for ((n=1; n<=VNG_COUNT; n++)); do
-    APK_IDS+=("$id"); APK_TYPES+=("vng"); APK_FILES+=("${n}vng.apk"); id=$((id+1))
+  for ((n=1; n<=DELTA_COUNT; n++)); do
+    APK_IDS+=("$id"); APK_TYPES+=("delta"); APK_FILES+=("${n}.apk"); id=$((id+1))
   done
-  for ((n=1; n<=QT_COUNT; n++)); do
-    APK_IDS+=("$id"); APK_TYPES+=("qt"); APK_FILES+=("${n}qt.apk"); id=$((id+1))
+  for ((n=1; n<=ARCEUS_COUNT; n++)); do
+    APK_IDS+=("$id"); APK_TYPES+=("arceus"); APK_FILES+=("${n}a.apk"); id=$((id+1))
   done
 
   say "Tải $TOTAL APK song song (tối đa 3 luồng)..."
@@ -546,30 +560,29 @@ main() {
     else DELTA_MSG="Config Banana: thiếu key"; fi
   fi
 
-  # === GỌI HÀM THÊM SCRIPT TÙY CHỈNH ===
   add_custom_scripts
 
-  LOGIN_VNG_MSG="Login VNG: bỏ qua"
-  LOGIN_QT_MSG="Login QT: bỏ qua"
+  LOGIN_DELTA_MSG="Login Delta: bỏ qua"
+  LOGIN_ARCEUS_MSG="Login ArceusX: bỏ qua"
 
   if ((${#OK_LIST[@]})); then
     init_apps_data
 
-    local vng_n=0 qt_n=0
+    local delta_n=0 arceus_n=0
     for id in "${OK_LIST[@]}"; do
       case "${TYPE_MAP[$id]:-}" in
-        vng) vng_n=$((vng_n+1)) ;;
-        qt)  qt_n=$((qt_n+1)) ;;
+        delta)  delta_n=$((delta_n+1)) ;;
+        arceus) arceus_n=$((arceus_n+1)) ;;
       esac
     done
 
-    if (( vng_n > 0 || qt_n > 0 )); then
+    if (( delta_n > 0 || arceus_n > 0 )); then
       write_cookie_script
-      if (( vng_n > 0 )); then
-        inject_cookies_for_type "vng"
+      if (( delta_n > 0 )); then
+        inject_cookies_for_type "delta"
       fi
-      if (( qt_n > 0 )); then
-        inject_cookies_for_type "qt"
+      if (( arceus_n > 0 )); then
+        inject_cookies_for_type "arceus"
       fi
     fi
   fi
@@ -581,8 +594,8 @@ main() {
   ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"
   echo "$QB_MSG"
   echo "$DELTA_MSG"
-  echo "$LOGIN_VNG_MSG"
-  echo "$LOGIN_QT_MSG"
+  echo "$LOGIN_DELTA_MSG"
+  echo "$LOGIN_ARCEUS_MSG"
   echo "Log: $LOG"
   echo "=================================================="
 }
