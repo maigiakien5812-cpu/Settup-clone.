@@ -23,25 +23,19 @@ install_apk() {
   local file="$1" label="$2" out size pkg
   local tmp_apk="/data/local/tmp/clone_$label.apk"
   
-  # Lấy tên package để gỡ bản cũ (tránh xung đột chữ ký)
   pkg=$(aapt dump badging "$file" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
   if [ -n "$pkg" ]; then
     rsu "pm uninstall $pkg" >/dev/null 2>&1
   fi
 
-  # Copy sang tmp và ép quyền system
   rsu "cp '$file' '$tmp_apk' && chmod 644 '$tmp_apk' && chown 1000:1000 '$tmp_apk'"
   
-  # Cài với cờ -r (ghi đè), -d (hạ cấp), -t (app test)
   out=$(rsu "pm install -r -g -d -t '$tmp_apk'")
   if grep -q 'Success' <<< "$out"; then
     rsu "rm -f '$tmp_apk'" >/dev/null
     return 0
   fi
   
-  printf "\n%b[Lỗi cài đặt]: %s%b\n" "$RED" "$out" "$RST"
-  
-  # Phương án 2: Cài qua stdin
   size=$(stat -c%s "$file" 2>/dev/null)
   out=$("$SU" -c "pm install -r -g -d -t -S $size" < "$file" 2>&1)
   if grep -q 'Success' <<< "$out"; then
@@ -49,7 +43,7 @@ install_apk() {
     return 0
   fi
   
-  printf "\n%b[Lỗi cài đặt 2]: %s%b\n" "$RED" "$out" "$RST"
+  printf "\n%b[Lỗi cài đặt chi tiết]: %s%b\n" "$RED" "$out" "$RST"
   rsu "rm -f '$tmp_apk'" >/dev/null
   return 1
 }
@@ -141,7 +135,7 @@ ask_count() {
 
 download_one() {
   local id="$1" file="$2" url="$3" code
-  code=$(curl -fLsS --retry 2 --connect-timeout 20 --max-time 300 -o "$file" -w '%{http_code}' "$url" 2>>"$LOG" || true)
+  code=$(curl -fLsS --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 300 -o "$file" -w '%{http_code}' "$url" 2>>"$LOG" || true)
   printf '%s\n' "$code" > "$WORK/$id.status"
   if [[ "$code" != "200" || ! -s "$file" ]]; then rm -f "$file"; return 1; fi
   return 0
@@ -263,7 +257,7 @@ main() {
   TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
   
   QB_MSG="QuickBubble: chưa cài"; qb="$WORK/QuickBubble.apk"
-  printf 'Tải QuickBubble... '; code=$(curl -LsS --retry 2 --connect-timeout 20 --max-time 180 -o "$qb" -w '%{http_code}' "$BASE_URL/QuickBubble.apk" 2>>"$LOG" || true)
+  printf 'Tải QuickBubble... '; code=$(curl -LsS --retry 3 --connect-timeout 20 --max-time 180 -o "$qb" -w '%{http_code}' "$BASE_URL/QuickBubble.apk" 2>>"$LOG" || true)
   if [[ "$code" == "200" && -s "$qb" ]]; then if install_apk "$qb" "QuickBubble"; then echo "OK"; QB_MSG="QuickBubble: đã cài"; else echo "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi; else echo "lỗi tải"; QB_MSG="QuickBubble: lỗi tải"; fi
   rm -f "$qb"
   
@@ -284,6 +278,15 @@ main() {
     id="${APK_IDS[$idx]}"; type="${APK_TYPES[$idx]}"; filename="${APK_FILES[$idx]}"; f="$WORK/$id.apk"; code=$(cat "$WORK/$id.status" 2>/dev/null)
     printf '[Clone %s - %s] Cài %s... ' "$id" "$type" "$filename"
     if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
+    
+    # Tự động kiểm tra và tải lại nếu file bị hỏng
+    local aapt_test=$(aapt dump badging "$f" 2>&1)
+    if ! echo "$aapt_test" | grep -q "package: name="; then
+      warn "File APK bị lỗi, đang tải lại..."
+      download_one "$id" "$WORK/$id.apk" "$BASE_URL/$filename"
+      code=$(cat "$WORK/$id.status" 2>/dev/null)
+      if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải lại"; FAIL_LIST+=("$id/$type tải lại lỗi"); continue; fi
+    fi
     
     before=$(rsu "pm list packages" | tr -d '\r' | sort)
     
