@@ -3,7 +3,6 @@ GH_USER="maigiakien5812-cpu"
 GH_REPO="Settup-clone."
 GH_TAG="apk"
 TARGET_SW=750
-PACKAGES=(curl wget git python nano tsu aapt aria2 unzip)
 BASE_URL="https://github.com/${GH_USER}/${GH_REPO}/releases/download/${GH_TAG}"
 WORK="/sdcard/Download/clone_apks"
 LOG="$WORK/setup.log"
@@ -26,9 +25,13 @@ install_apk() {
     rsu "pm uninstall --user 0 $pkg" >/dev/null 2>&1
   fi
 
+  # Tắt xác minh chữ ký của hệ thống (Trị bệnh NO_CERTIFICATES)
+  rsu "settings put global verifier_verify_adb_installs 0" >/dev/null 2>&1
+  rsu "settings put global package_verifier_enable 0" >/dev/null 2>&1
+
   size=$(stat -c%s "$file" 2>/dev/null)
   
-  # Cài đặt qua luồng (Stream) chống lỗi copy file
+  # PHƯƠNG PHÁP STREAM: Ghi trực tiếp vào bộ nhớ hệ thống không qua file tạm
   session=$(rsu "pm install-create -r -g -d -t -S $size" | grep -oE '\[[0-9]+\]' | tr -d '[]')
   if [ -n "$session" ]; then
     "$SU" -c "pm install-write -S $size $session base.apk" < "$file" >/dev/null 2>&1
@@ -38,8 +41,11 @@ install_apk() {
     fi
   fi
 
-  # Phương án dự phòng
-  out=$(rsu "pm install -r -g -d -t --user 0 '$file'")
+  # Phương án 2: Cài qua pm install thông thường
+  rsu "cp '$file' '/data/local/tmp/tmp_$label.apk' && chown 1000:1000 '/data/local/tmp/tmp_$label.apk'"
+  out=$(rsu "pm install -r -g -d -t --user 0 '/data/local/tmp/tmp_$label.apk'")
+  rsu "rm -f '/data/local/tmp/tmp_$label.apk'"
+  
   if grep -q 'Success' <<< "$out"; then
     return 0
   fi
@@ -51,7 +57,9 @@ install_apk() {
 setup_termux_packages() {
   say "Đang kiểm tra thư viện (vui lòng đợi)..."
   local missing=() p
-  for p in "${PACKAGES[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
+  for p in curl wget git python nano tsu aapt aria2 unzip; do 
+    dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p")
+  done
   if ((${#missing[@]})); then
     say "Tự động cài gói thiếu: ${missing[*]}"
     export DEBIAN_FRONTEND=noninteractive
@@ -138,11 +146,9 @@ download_one() {
   
   while [ $retry -lt 5 ]; do
     rm -f "$file"
-    # Dùng aria2c chia nhỏ file để tải, chống đứt gánh
     aria2c -x 4 -s 4 -k 1M --console-log-level=error --file-allocation=none -o "$(basename "$file")" -d "$(dirname "$file")" "$url" >>"$LOG" 2>&1
     
     if [ $? -eq 0 ] && [ -s "$file" ]; then
-      # Kiểm tra xem file tải về có bị hỏng không
       if unzip -t "$file" >/dev/null 2>&1; then
         return 0
       else
