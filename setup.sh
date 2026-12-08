@@ -19,49 +19,34 @@ trap cleanup EXIT INT TERM
 
 install_apk() {
   local file="$1" label="$2" out size pkg session
-  
   pkg=$(aapt dump badging "$file" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
-  if [ -n "$pkg" ]; then
-    rsu "pm uninstall --user 0 $pkg" >/dev/null 2>&1
-  fi
-
-  # Tắt xác minh chữ ký của hệ thống (Trị bệnh NO_CERTIFICATES)
+  [ -n "$pkg" ] && rsu "pm uninstall --user 0 $pkg" >/dev/null 2>&1
+  
   rsu "settings put global verifier_verify_adb_installs 0" >/dev/null 2>&1
   rsu "settings put global package_verifier_enable 0" >/dev/null 2>&1
 
   size=$(stat -c%s "$file" 2>/dev/null)
-  
-  # PHƯƠNG PHÁP STREAM: Ghi trực tiếp vào bộ nhớ hệ thống không qua file tạm
   session=$(rsu "pm install-create -r -g -d -t -S $size" | grep -oE '\[[0-9]+\]' | tr -d '[]')
   if [ -n "$session" ]; then
     "$SU" -c "pm install-write -S $size $session base.apk" < "$file" >/dev/null 2>&1
     out=$(rsu "pm install-commit $session")
-    if grep -q 'Success' <<< "$out"; then
-      return 0
-    fi
+    if grep -q 'Success' <<< "$out"; then return 0; fi
   fi
 
-  # Phương án 2: Cài qua pm install thông thường
   rsu "cp '$file' '/data/local/tmp/tmp_$label.apk' && chown 1000:1000 '/data/local/tmp/tmp_$label.apk'"
   out=$(rsu "pm install -r -g -d -t --user 0 '/data/local/tmp/tmp_$label.apk'")
   rsu "rm -f '/data/local/tmp/tmp_$label.apk'"
+  if grep -q 'Success' <<< "$out"; then return 0; fi
   
-  if grep -q 'Success' <<< "$out"; then
-    return 0
-  fi
-  
-  printf "\n%b[Lỗi cài đặt chi tiết]: %s%b\n" "$RED" "$out" "$RST"
+  printf "\n%b[Lỗi cài đặt]: %s%b\n" "$RED" "$out" "$RST"
   return 1
 }
 
 setup_termux_packages() {
-  say "Đang kiểm tra thư viện (vui lòng đợi)..."
+  say "Đang kiểm tra thư viện..."
   local missing=() p
-  for p in curl wget git python nano tsu aapt aria2 unzip; do 
-    dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p")
-  done
+  for p in curl wget git python nano tsu aapt aria2 unzip; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if ((${#missing[@]})); then
-    say "Tự động cài gói thiếu: ${missing[*]}"
     export DEBIAN_FRONTEND=noninteractive
     pkg install -y "${missing[@]}" >>"$LOG" 2>&1
   fi
@@ -101,7 +86,7 @@ find_arceus_autoexec() {
 add_custom_scripts() {
   local count=1 arceus_path=$(find_arceus_autoexec)
   while true; do
-    echo; say "DÁN SCRIPT TÙY CHỈNH (Enter 1 lần để bỏ qua, 3 lần để lưu):"
+    echo; say "DÁN SCRIPT TÙY CHỈNH (Enter 1 lần bỏ qua, 3 lần lưu):"
     local line empty_count=0 raw_input=""
     IFS= read -r line </dev/tty || line=""
     line=$(printf '%s' "$line" | tr -d '\r')
@@ -136,25 +121,43 @@ ask_count() {
     printf '%s' "$prompt"; IFS= read -r value </dev/tty || value=""
     if [[ -z "$value" ]]; then REPLY_COUNT=0; return; fi
     if [[ "$value" =~ ^[0-9]+$ ]] && (( value <= 30 )); then REPLY_COUNT=$((10#$value)); return; fi
-    warn "Nhập 0-30, hoặc Enter để bỏ qua."
+    warn "Nhập 0-30."
   done
 }
 
 download_one() {
-  local id="$1" file="$2" url="$3"
+  local id="$1" file="$2" url="$3" filename="$4"
   local retry=0
+  local expected_sha=""
   
-  while [ $retry -lt 5 ]; do
+  expected_sha=$(curl -s "https://api.github.com/repos/${GH_USER}/${GH_REPO}/releases/tags/${GH_TAG}" | grep -A 5 "\"name\": \"$filename\"" | grep '"digest"' | sed 's/.*sha256:\([^"]*\)".*/\1/' | head -1)
+  
+  while [ $retry -lt 10 ]; do
     rm -f "$file"
-    aria2c -x 4 -s 4 -k 1M --console-log-level=error --file-allocation=none -o "$(basename "$file")" -d "$(dirname "$file")" "$url" >>"$LOG" 2>&1
     
-    if [ $? -eq 0 ] && [ -s "$file" ]; then
-      if unzip -t "$file" >/dev/null 2>&1; then
-        return 0
+    curl -fLsS --retry 5 --retry-all-errors --retry-delay 2 -C - -o "$file" "$url" >>"$LOG" 2>&1
+    
+    if [ $? -ne 0 ] || [ ! -s "$file" ]; then
+      wget -q --tries=5 --timeout=20 -c -O "$file" "$url" >>"$LOG" 2>&1
+    fi
+    
+    if [ $? -ne 0 ] || [ ! -s "$file" ]; then
+      aria2c -x 2 -s 2 -k 1M --console-log-level=error --file-allocation=none -o "$(basename "$file")" -d "$(dirname "$file")" "$url" >>"$LOG" 2>&1
+    fi
+
+    if [ -s "$file" ]; then
+      if [ -n "$expected_sha" ]; then
+        local actual_sha=$(sha256sum "$file" | awk '{print $1}')
+        if [ "$actual_sha" = "$expected_sha" ]; then
+          return 0
+        else
+          warn "File bị lỗi (sai mã băm), đang tải lại ($retry/10)..."
+        fi
       else
-        warn "File $id.apk bị hỏng, đang tải lại..."
+        if unzip -t "$file" >/dev/null 2>&1; then return 0; fi
       fi
     fi
+    
     retry=$((retry+1))
     sleep 2
   done
@@ -169,7 +172,7 @@ check_cookie_alive() {
 read_cookies_interactive() {
   local line c empty_count=0 raw_input=""
   local all=(); VALID_COOKIES=()
-  echo; say "DÁN COOKIE (Enter 1 lần để bỏ qua, 3 lần để chạy):"
+  echo; say "DÁN COOKIE (Enter 1 lần bỏ qua, 3 lần chạy):"
   IFS= read -r line </dev/tty || line=""
   line=$(printf '%s' "$line" | tr -d '\r')
   if [ -z "$line" ]; then return 1; fi
@@ -185,7 +188,7 @@ read_cookies_interactive() {
     c=$(printf '%s' "$line" | tr -cd 'A-Za-z0-9_|.:+/=-')
     if [ "${#c}" -ge 100 ]; then all+=("$c"); say "Đã nhận cookie ${#all[@]}"; fi
   done <<< "$raw_input"
-  if [ ${#all[@]} -eq 0 ]; then warn "Không có cookie hợp lệ."; return 1; fi
+  if [ ${#all[@]} -eq 0 ]; then warn "Không có cookie."; return 1; fi
   say "=== CHECK SỐNG/CHẾT ==="
   for ck in "${all[@]}"; do
     printf "Check ... "
@@ -260,12 +263,11 @@ init_apps_data() {
 }
 
 main() {
-  mkdir -p "$WORK"
-  chmod 777 "$WORK"; : > "$LOG"; termux-wake-lock >/dev/null 2>&1 || true
+  mkdir -p "$WORK"; chmod 777 "$WORK"; : > "$LOG"; termux-wake-lock >/dev/null 2>&1 || true
   SU=""; for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi; done
   if [[ -z "$SU" ]] || ! "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then err "Không có root."; return 1; fi
-  
   say "Đã có root."
+  
   SIZE=$(rsu "wm size" | grep -i physical | grep -oE '[0-9]+x[0-9]+' | head -1); [[ -z "$SIZE" ]] && SIZE=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | head -1)
   if [[ -n "$SIZE" ]]; then W=${SIZE%x*}; H=${SIZE#*x}; SMALL=$(( W < H ? W : H )); DPI=$(( SMALL * 160 / TARGET_SW )); rsu "wm density $DPI" >/dev/null; say "Đã chỉnh DPI $DPI."; fi
   
@@ -277,7 +279,8 @@ main() {
   TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
   
   QB_MSG="QuickBubble: chưa cài"; qb="$WORK/QuickBubble.apk"
-  printf 'Tải QuickBubble... '; aria2c -x 4 -s 4 --console-log-level=error -o "QuickBubble.apk" -d "$WORK" "$BASE_URL/QuickBubble.apk" >>"$LOG" 2>&1
+  printf 'Tải QuickBubble... '
+  download_one "qb" "$qb" "$BASE_URL/QuickBubble.apk" "QuickBubble.apk"
   if [ $? -eq 0 ] && [ -s "$qb" ]; then 
     if install_apk "$qb" "QuickBubble"; then echo "OK"; QB_MSG="QuickBubble: đã cài"; else echo "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi
   else echo "lỗi tải"; QB_MSG="QuickBubble: lỗi tải"; fi
@@ -291,7 +294,7 @@ main() {
   
   say "Tải $TOTAL APK song song..."; pids=()
   for idx in "${!APK_IDS[@]}"; do
-    id="${APK_IDS[$idx]}"; filename="${APK_FILES[$idx]}"; ( download_one "$id" "$WORK/$id.apk" "$BASE_URL/$filename" ) & pids+=("$!")
+    id="${APK_IDS[$idx]}"; filename="${APK_FILES[$idx]}"; ( download_one "$id" "$WORK/$id.apk" "$BASE_URL/$filename" "$filename" ) & pids+=("$!")
     if ((${#pids[@]} >= 3)); then wait "${pids[0]}" || true; pids=("${pids[@]:1}"); fi
   done; for pid in "${pids[@]}"; do wait "$pid" || true; done
   
