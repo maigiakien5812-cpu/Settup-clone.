@@ -32,23 +32,13 @@ install_apk() {
 }
 
 setup_termux_packages() {
-  echo; printf 'Cài đặt/cập nhật thư viện (curl, wget, python, aapt...)? (Y/n - Enter để đồng ý): '
-  read -r lib_choice </dev/tty
-  if [[ "$lib_choice" =~ ^[Nn]$ ]]; then say "Bỏ qua cài đặt thư viện."; return 0; fi
-  local mirror
-  local mirrors=("https://packages-cf.termux.dev/apt/termux-main" "https://mirror.freedif.org/termux/termux-main" "https://packages.termux.dev/apt/termux-main")
-  mkdir -p "$PREFIX/etc/apt/sources.list.d"
-  for mirror in "${mirrors[@]}"; do
-    if curl -fsIL --connect-timeout 8 --max-time 15 "$mirror/dists/stable/InRelease" >/dev/null 2>&1; then
-      printf 'deb %s stable main\n' "$mirror" > "$PREFIX/etc/apt/sources.list"; say "Mirror: $mirror"; break
-    fi
-  done
-  export DEBIAN_FRONTEND=noninteractive
-  pkg update -y >>"$LOG" 2>&1 || warn "pkg update lỗi."
+  say "Đang kiểm tra thư viện (chờ xíu)..."
   local missing=() p
   for p in "${PACKAGES[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if ((${#missing[@]})); then
-    say "Cài gói thiếu: ${missing[*]}"; pkg install -y "${missing[@]}" >>"$LOG" 2>&1 || warn "Lỗi cài gói."
+    say "Tự động cài gói thiếu: ${missing[*]}"
+    export DEBIAN_FRONTEND=noninteractive
+    pkg install -y "${missing[@]}" >>"$LOG" 2>&1 || warn "Lỗi cài gói, có thể bị ảnh hưởng."
   fi
   command -v curl >/dev/null 2>&1 || { err "Không có curl."; return 1; }
 }
@@ -243,50 +233,71 @@ main() {
   say "Đã có root."
   SIZE=$(rsu "wm size" | grep -i physical | grep -oE '[0-9]+x[0-9]+' | head -1); [[ -z "$SIZE" ]] && SIZE=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | head -1)
   if [[ -n "$SIZE" ]]; then W=${SIZE%x*}; H=${SIZE#*x}; SMALL=$(( W < H ? W : H )); DPI=$(( SMALL * 160 / TARGET_SW )); rsu "wm density $DPI" >/dev/null; say "Đã chỉnh DPI $DPI."; fi
+  
   setup_termux_packages || return 1
+
   echo; ask_count "Số lượng Delta? (Enter=bỏ qua): "; DELTA_COUNT=$REPLY_COUNT
   ask_count "Số lượng ArceusX (QT)? (Enter=bỏ qua): "; ARCEUS_QT_COUNT=$REPLY_COUNT
   ask_count "Số lượng ArceusX (VNG)? (Enter=bỏ qua): "; ARCEUS_VNG_COUNT=$REPLY_COUNT
   TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
+  
   QB_MSG="QuickBubble: chưa cài"; qb="$WORK/QuickBubble.apk"
   printf 'Tải QuickBubble... '; code=$(curl -LsS --retry 2 --connect-timeout 20 --max-time 180 -o "$qb" -w '%{http_code}' "$BASE_URL/QuickBubble.apk" 2>>"$LOG" || true)
   if [[ "$code" == "200" && -s "$qb" ]]; then if install_apk "$qb" "QuickBubble"; then echo "OK"; QB_MSG="QuickBubble: đã cài"; else echo "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi; else echo "lỗi tải"; QB_MSG="QuickBubble: lỗi tải"; fi
   rm -f "$qb"
+  
   OK_LIST=(); FAIL_LIST=(); declare -A PKG_MAP=(); declare -A TYPE_MAP=(); declare -A DB_MAP=(); APK_IDS=(); APK_TYPES=(); APK_FILES=()
   id=1
   for ((n=1; n<=DELTA_COUNT; n++)); do APK_IDS+=("$id"); APK_TYPES+=("delta"); APK_FILES+=("${n}.apk"); id=$((id+1)); done
   for ((n=1; n<=ARCEUS_QT_COUNT; n++)); do APK_IDS+=("$id"); APK_TYPES+=("arceus_qt"); APK_FILES+=("${n}qt.apk"); id=$((id+1)); done
   for ((n=1; n<=ARCEUS_VNG_COUNT; n++)); do APK_IDS+=("$id"); APK_TYPES+=("arceus_vng"); APK_FILES+=("${n}vng.apk"); id=$((id+1)); done
+  
   say "Tải $TOTAL APK song song..."; pids=()
   for idx in "${!APK_IDS[@]}"; do
     id="${APK_IDS[$idx]}"; filename="${APK_FILES[$idx]}"; ( download_one "$id" "$WORK/$id.apk" "$BASE_URL/$filename" ) & pids+=("$!")
     if ((${#pids[@]} >= 3)); then wait "${pids[0]}" || true; pids=("${pids[@]:1}"); fi
   done; for pid in "${pids[@]}"; do wait "$pid" || true; done
+  
   say "Bắt đầu cài đặt..."
   for idx in "${!APK_IDS[@]}"; do
     id="${APK_IDS[$idx]}"; type="${APK_TYPES[$idx]}"; filename="${APK_FILES[$idx]}"; f="$WORK/$id.apk"; code=$(cat "$WORK/$id.status" 2>/dev/null)
     printf '[Clone %s - %s] Cài %s... ' "$id" "$type" "$filename"
     if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
     
-    pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
-    
-    # SỬA LỖI Ở ĐÂY: Lấy danh sách TRƯỚC KHI CÀI
+    # Luôn lấy danh sách TRƯỚC KHI CÀI
     before=$(rsu "pm list packages" | tr -d '\r' | sort)
     
+    # Cài đặt
     if install_apk "$f" "$id"; then
+      # Lấy tên package qua aapt (nếu có)
+      pkgname=$(aapt dump badging "$f" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
+      
+      # Nếu aapt không đọc được, dùng so sánh pm list
       if [[ -z "$pkgname" ]]; then 
+        sleep 2 # Đợi 2 giây cho hệ thống cập nhật
         after=$(rsu "pm list packages" | tr -d '\r' | sort)
         pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
       fi
-      if [[ -n "$pkgname" ]]; then echo "OK"; say "  -> Package: $pkgname"; OK_LIST+=("$id"); PKG_MAP[$id]="$pkgname"; TYPE_MAP[$id]="$type"; else echo "Lỗi Package"; FAIL_LIST+=("$id/$type không package"); fi
-    else echo "lỗi cài"; FAIL_LIST+=("$id/$type cài lỗi"); fi
+      
+      if [[ -n "$pkgname" ]]; then 
+        echo "OK"; say "  -> Package: $pkgname"; OK_LIST+=("$id"); PKG_MAP[$id]="$pkgname"; TYPE_MAP[$id]="$type"
+      else 
+        echo "Lỗi Package"; FAIL_LIST+=("$id/$type không package")
+      fi
+    else 
+      echo "lỗi cài"; FAIL_LIST+=("$id/$type cài lỗi")
+    fi
     rm -f "$f"
   done
+  
   echo; printf 'Cài Banana vào Delta AutoExecute? (Nhập "y" để đồng ý, Enter bỏ qua): '; read -r banana_choice </dev/tty
   DELTA_MSG="Config Banana: bỏ qua"; if [[ "$banana_choice" =~ ^[Yy]$ ]]; then if [[ -n "$BANANA_KEY" ]]; then if make_delta_config; then DELTA_MSG="Config Banana: đã chép"; else DELTA_MSG="Config Banana: lỗi chép"; fi; else DELTA_MSG="Config Banana: thiếu key"; fi; fi
+  
   add_custom_scripts
+  
   LOGIN_DELTA_MSG="Login Delta: bỏ qua"
   if ((${#OK_LIST[@]})); then init_apps_data; local delta_n=0; for id in "${OK_LIST[@]}"; do [[ "${TYPE_MAP[$id]:-}" == "delta" ]] && delta_n=$((delta_n+1)); done; if (( delta_n > 0 )); then inject_cookies_for_delta; fi; fi
+  
   echo "=================================================="; say "HOÀN TẤT"; echo "Cài thành công: ${#OK_LIST[@]}/$TOTAL clone"; ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"; echo "$QB_MSG"; echo "$DELTA_MSG"; echo "$LOGIN_DELTA_MSG"; echo "Login ArceusX: TỰ ĐĂNG NHẬP THỦ CÔNG"; echo "Log: $LOG"; echo "=================================================="
 }
 main "$@"
