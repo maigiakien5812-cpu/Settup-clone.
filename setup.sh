@@ -91,20 +91,21 @@ setup_termux_packages() {
 make_delta_config() {
   local stage="$WORK/delta_stage" base
   rm -rf "$stage"; mkdir -p "$stage"
-  cat > "$stage/$CONFIG_NAME" <<LUA
-repeat wait() until game:IsLoaded() and game.Players.LocalPlayer
-getgenv().Key = "${BANANA_KEY}"
-getgenv().__BANANA_SCRIPT_ROUTE = "kaigod"
-Config = {
-    Team = "Pirates", FastTween = true, AutoHop = true, HopWhenIdle = true,
-    FpsBoost = true, FpsCap = 25, BlockAcc = true, BlackScreen = false,
-    CursedDualKatana = false, SoulGuitar = false, FarmBoneForx2EXP = false,
-    WebhookEnabled = false, WebhookUrl = "", WebhookIntervalMinutes = 5
-}
-return loadstring(game:HttpGet("https://banana-hub.xyz/loader/banana.lua"))()
-LUA
+  local lua_file="$stage/$CONFIG_NAME"
+  
+  echo 'repeat wait() until game:IsLoaded() and game.Players.LocalPlayer' > "$lua_file"
+  echo "getgenv().Key = \"${BANANA_KEY}\"" >> "$lua_file"
+  echo 'getgenv().__BANANA_SCRIPT_ROUTE = "kaigod"' >> "$lua_file"
+  echo 'Config = {' >> "$lua_file"
+  echo '    Team = "Pirates", FastTween = true, AutoHop = true, HopWhenIdle = true,' >> "$lua_file"
+  echo '    FpsBoost = true, FpsCap = 25, BlockAcc = true, BlackScreen = false,' >> "$lua_file"
+  echo '    CursedDualKatana = false, SoulGuitar = false, FarmBoneForx2EXP = false,' >> "$lua_file"
+  echo '    WebhookEnabled = false, WebhookUrl = "", WebhookIntervalMinutes = 5' >> "$lua_file"
+  echo '}' >> "$lua_file"
+  echo 'return loadstring(game:HttpGet("https://banana-hub.xyz/loader/banana.lua"))()' >> "$lua_file"
+
   for base in /storage/emulated/0 /sdcard; do
-    rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$stage/$CONFIG_NAME' '$base/Delta/Autoexecute/$CONFIG_NAME'" >>"$LOG"
+    rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$lua_file' '$base/Delta/Autoexecute/$CONFIG_NAME'" >>"$LOG"
     if rsu "test -f '$base/Delta/Autoexecute/$CONFIG_NAME' && echo OK" | grep -q OK; then
       DELTA_PATH="$base/Delta/Autoexecute/$CONFIG_NAME"
       rm -rf "$stage"; return 0
@@ -201,7 +202,7 @@ add_custom_scripts() {
       fi
 
       if [ "$saved_delta" -eq 0 ] && [ "$saved_arceus" -eq 0 ]; then
-        warn "Không lưu được script tùy chỉnh (lỗi quyền hoặc không tìm thấy thư mục)."
+        warn "Không lưu được script tùy chỉnh."
       fi
       
       rm -f "$stage"
@@ -230,40 +231,6 @@ download_one() {
   printf '%s\n' "$code" > "$WORK/$id.status"
   if [[ "$code" != "200" || ! -s "$file" ]]; then rm -f "$file"; return 1; fi
   return 0
-}
-
-write_cookie_script() {
-  cat > "$WORK/inject_cookie.py" <<'PY'
-import sqlite3, sys, time
-db, cookie = sys.argv[1], sys.argv[2]
-con = sqlite3.connect(db)
-cur = con.cursor()
-cols = cur.execute("PRAGMA table_info(cookies)").fetchall()
-if not cols:
-    print("NOTABLE"); sys.exit(0)
-now = int((time.time() + 11644473600) * 1000000)
-exp = now + 365 * 24 * 3600 * 1000000
-known = {
-    "creation_utc": now, "host_key": ".roblox.com", "name": ".ROBLOSECURITY",
-    "value": cookie, "encrypted_value": b"", "path": "/", "expires_utc": exp,
-    "is_secure": 1, "is_httponly": 1, "last_access_utc": now, "has_expires": 1,
-    "is_persistent": 1, "priority": 1, "samesite": -1, "source_scheme": 2,
-    "source_port": 443, "last_update_utc": now, "top_frame_site_key": "",
-    "source_type": 0, "has_cross_site_ancestor": 0,
-}
-names, vals = [], []
-for cid, n, t, notnull, dflt, pk in cols:
-    if n in known:
-        names.append(n); vals.append(known[n])
-    elif notnull and dflt is None:
-        names.append(n); vals.append(0 if "INT" in (t or "").upper() else "")
-cur.execute("DELETE FROM cookies WHERE name = '.ROBLOSECURITY'")
-cur.execute("INSERT INTO cookies (%s) VALUES (%s)" % (",".join(names), ",".join("?" * len(names))), vals)
-con.commit()
-row = cur.execute("SELECT value FROM cookies WHERE name = '.ROBLOSECURITY'").fetchone()
-print("OK" if row and row[0] == cookie else "FAIL")
-con.close()
-PY
 }
 
 check_cookie_alive() {
@@ -334,7 +301,6 @@ read_cookies_interactive() {
   done
   return 0
 }
-
 inject_cookie_db() {
   local pkg="$1" cookie="$2" i="$3"
   local dir="/data/data/$pkg" db="${DB_MAP[$i]:-}"
@@ -353,7 +319,40 @@ inject_cookie_db() {
   
   rm -f "$tmp"
   rsu "cp '$db' '$tmp' && chown $(id -u):$(id -g) '$tmp' && chmod 600 '$tmp'" >>"$LOG"
-  res=$(python "$WORK/inject_cookie.py" "$tmp" "$cookie" </dev/null 2>>"$LOG")
+
+  res=$(python -c "
+import sqlite3, sys, time
+db = sys.argv[1]
+cookie = sys.argv[2]
+con = sqlite3.connect(db)
+cur = con.cursor()
+cols = cur.execute('PRAGMA table_info(cookies)').fetchall()
+if not cols:
+    print('NOTABLE')
+    sys.exit(0)
+now = int((time.time() + 11644473600) * 1000000)
+exp = now + 365 * 24 * 3600 * 1000000
+known = {
+    'creation_utc': now, 'host_key': '.roblox.com', 'name': '.ROBLOSECURITY',
+    'value': cookie, 'encrypted_value': b'', 'path': '/', 'expires_utc': exp,
+    'is_secure': 1, 'is_httponly': 1, 'last_access_utc': now, 'has_expires': 1,
+    'is_persistent': 1, 'priority': 1, 'samesite': -1, 'source_scheme': 2,
+    'source_port': 443, 'last_update_utc': now, 'top_frame_site_key': '',
+    'source_type': 0, 'has_cross_site_ancestor': 0,
+}
+names, vals = [], []
+for cid, n, t, notnull, dflt, pk in cols:
+    if n in known:
+        names.append(n); vals.append(known[n])
+    elif notnull and dflt is None:
+        names.append(n); vals.append(0 if 'INT' in (t or '').upper() else '')
+cur.execute('DELETE FROM cookies WHERE name = \".ROBLOSECURITY\"')
+cur.execute('INSERT INTO cookies (%s) VALUES (%s)' % (','.join(names), ','.join('?' * len(names))), vals)
+con.commit()
+row = cur.execute('SELECT value FROM cookies WHERE name = \".ROBLOSECURITY\"').fetchone()
+print('OK' if row and row[0] == cookie else 'FAIL')
+con.close()
+" "$tmp" "$cookie" </dev/null 2>>"$LOG")
 
   if [ "$res" != "OK" ]; then rm -f "$tmp"; return 1; fi
 
@@ -611,10 +610,21 @@ main() {
     done
 
     if (( delta_n > 0 )); then
-      write_cookie_script
       inject_cookies_for_delta
     fi
   fi
 
   echo
-  echo "==========
+  echo "=================================================="
+  say "HOÀN TẤT"
+  echo "Cài thành công: ${#OK_LIST[@]}/$TOTAL clone"
+  ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"
+  echo "$QB_MSG"
+  echo "$DELTA_MSG"
+  echo "$LOGIN_DELTA_MSG"
+  echo "Login ArceusX: TỰ ĐĂNG NHẬP THỦ CÔNG (QT + VNG)"
+  echo "Log: $LOG"
+  echo "=================================================="
+}
+
+main "$@"
