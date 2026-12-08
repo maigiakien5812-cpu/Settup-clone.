@@ -128,36 +128,18 @@ ask_count() {
 download_one() {
   local id="$1" file="$2" url="$3" filename="$4"
   local retry=0
-  local expected_sha=""
   
-  expected_sha=$(curl -s "https://api.github.com/repos/${GH_USER}/${GH_REPO}/releases/tags/${GH_TAG}" | grep -A 5 "\"name\": \"$filename\"" | grep '"digest"' | sed 's/.*sha256:\([^"]*\)".*/\1/' | head -1)
-  
-  while [ $retry -lt 10 ]; do
+  while [ $retry -lt 5 ]; do
     rm -f "$file"
     
-    curl -fLsS --retry 5 --retry-all-errors --retry-delay 2 -C - -o "$file" "$url" >>"$LOG" 2>&1
+    # Tải cơ bản không check API, tránh treo
+    aria2c -x 4 -s 4 -k 1M --console-log-level=error --file-allocation=none -o "$(basename "$file")" -d "$(dirname "$file")" "$url" >>"$LOG" 2>&1
     
-    if [ $? -ne 0 ] || [ ! -s "$file" ]; then
-      wget -q --tries=5 --timeout=20 -c -O "$file" "$url" >>"$LOG" 2>&1
-    fi
-    
-    if [ $? -ne 0 ] || [ ! -s "$file" ]; then
-      aria2c -x 2 -s 2 -k 1M --console-log-level=error --file-allocation=none -o "$(basename "$file")" -d "$(dirname "$file")" "$url" >>"$LOG" 2>&1
-    fi
-
-    if [ -s "$file" ]; then
-      if [ -n "$expected_sha" ]; then
-        local actual_sha=$(sha256sum "$file" | awk '{print $1}')
-        if [ "$actual_sha" = "$expected_sha" ]; then
-          return 0
-        else
-          warn "File bị lỗi (sai mã băm), đang tải lại ($retry/10)..."
-        fi
-      else
-        if unzip -t "$file" >/dev/null 2>&1; then return 0; fi
+    if [ $? -eq 0 ] && [ -s "$file" ]; then
+      if unzip -t "$file" >/dev/null 2>&1; then
+        return 0
       fi
     fi
-    
     retry=$((retry+1))
     sleep 2
   done
@@ -165,7 +147,7 @@ download_one() {
 }
 
 check_cookie_alive() {
-  local code=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: .ROBLOSECURITY=$1" -H "User-Agent: Mozilla/5.0" --connect-timeout 10 "https://users.roblox.com/v1/users/authenticated")
+  local code=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: .ROBLOSECURITY=$1" -H "User-Agent: Mozilla/5.0" --connect-timeout 10 --max-time 15 "https://users.roblox.com/v1/users/authenticated")
   [[ "$code" == "200" ]]
 }
 
