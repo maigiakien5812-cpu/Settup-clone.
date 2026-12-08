@@ -6,7 +6,7 @@ TARGET_SW=750
 PACKAGES=(curl wget git python nano tsu aapt)
 BASE_URL="https://github.com/${GH_USER}/${GH_REPO}/releases/download/${GH_TAG}"
 
-# THAY ĐỔI: Tải file trực tiếp vào thẻ nhớ (giống trình duyệt) để không bị hỏng file
+# Tải file trực tiếp vào thẻ nhớ
 WORK="/sdcard/Download/clone_apks"
 LOG="$WORK/setup.log"
 BANANA_KEY="ef4d29d899ff8d487914fd0f"
@@ -21,27 +21,32 @@ cleanup() { termux-wake-unlock >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 
 install_apk() {
-  local file="$1" label="$2" out size pkg
+  local file="$1" label="$2" out size pkg session
+  
   pkg=$(aapt dump badging "$file" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
   if [ -n "$pkg" ]; then
     rsu "pm uninstall --user 0 $pkg" >/dev/null 2>&1
   fi
 
-  # Cài đặt trực tiếp từ thẻ nhớ (không copy qua tmp nữa)
+  size=$(stat -c%s "$file" 2>/dev/null)
+  
+  # PHƯƠNG PHÁP STREAM: Chống lỗi hỏng file khi copy
+  session=$(rsu "pm install-create -r -g -d -t -S $size" | grep -oE '\[[0-9]+\]' | tr -d '[]')
+  if [ -n "$session" ]; then
+    "$SU" -c "pm install-write -S $size $session base.apk" < "$file" >/dev/null 2>&1
+    out=$(rsu "pm install-commit $session")
+    if grep -q 'Success' <<< "$out"; then
+      return 0
+    fi
+  fi
+
+  # Fallback nếu Stream thất bại
   out=$(rsu "pm install -r -g -d -t --user 0 '$file'")
   if grep -q 'Success' <<< "$out"; then
     return 0
   fi
   
   printf "\n%b[Lỗi cài đặt chi tiết]: %s%b\n" "$RED" "$out" "$RST"
-  
-  size=$(stat -c%s "$file" 2>/dev/null)
-  out=$("$SU" -c "pm install -r -g -d -t -S $size" < "$file" 2>&1)
-  if grep -q 'Success' <<< "$out"; then
-    return 0
-  fi
-  
-  printf "\n%b[Lỗi cài đặt 2]: %s%b\n" "$RED" "$out" "$RST"
   return 1
 }
 
@@ -54,7 +59,7 @@ setup_termux_packages() {
     export DEBIAN_FRONTEND=noninteractive
     pkg install -y "${missing[@]}" >>"$LOG" 2>&1
   fi
-  command -v curl >/dev/null 2>&1 || { err "Không có curl."; return 1; }
+  command -v wget >/dev/null 2>&1 || { err "Không có wget."; return 1; }
 }
 
 make_delta_config() {
@@ -131,24 +136,14 @@ ask_count() {
 }
 
 download_one() {
-  local id="$1" file="$2" url="$3" code expected_size actual_size
+  local id="$1" file="$2" url="$3"
   rm -f "$file"
   
-  # Tải trực tiếp vào thẻ nhớ với chế độ retry mạnh nhất
-  code=$(curl -fLsS --retry 10 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 600 -o "$file" -w '%{http_code}' "$url" 2>>"$LOG" || true)
-  printf '%s\n' "$code" > "$WORK/$id.status"
+  # Dùng wget thay vì curl để tải file lớn ổn định hơn
+  wget -q --tries=10 --timeout=20 -O "$file" "$url" >>"$LOG" 2>&1
   
-  if [[ "$code" != "200" || ! -s "$file" ]]; then 
+  if [ $? -ne 0 ] || [ ! -s "$file" ]; then 
     rm -f "$file"
-    return 1
-  fi
-  
-  # Kiểm tra dung lượng file so với server
-  expected_size=$(curl -sIL "$url" | grep -i Content-Length | tail -1 | awk '{print $2}' | tr -d '\r')
-  actual_size=$(stat -c%s "$file" 2>/dev/null || echo 0)
-  
-  if [ -n "$expected_size" ] && [ "$expected_size" -ne "$actual_size" ]; then
-    warn "File $id.apk tải thiếu. Đang tải lại..."
     return 1
   fi
   return 0
@@ -270,8 +265,10 @@ main() {
   TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
   
   QB_MSG="QuickBubble: chưa cài"; qb="$WORK/QuickBubble.apk"
-  printf 'Tải QuickBubble... '; code=$(curl -LsS --retry 3 --connect-timeout 20 --max-time 180 -o "$qb" -w '%{http_code}' "$BASE_URL/QuickBubble.apk" 2>>"$LOG" || true)
-  if [[ "$code" == "200" && -s "$qb" ]]; then if install_apk "$qb" "QuickBubble"; then echo "OK"; QB_MSG="QuickBubble: đã cài"; else echo "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi; else echo "lỗi tải"; QB_MSG="QuickBubble: lỗi tải"; fi
+  printf 'Tải QuickBubble... '; wget -q -O "$qb" "$BASE_URL/QuickBubble.apk" >>"$LOG" 2>&1
+  if [ $? -eq 0 ] && [ -s "$qb" ]; then 
+    if install_apk "$qb" "QuickBubble"; then echo "OK"; QB_MSG="QuickBubble: đã cài"; else echo "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi
+  else echo "lỗi tải"; QB_MSG="QuickBubble: lỗi tải"; fi
   rm -f "$qb"
   
   OK_LIST=(); FAIL_LIST=(); declare -A PKG_MAP=(); declare -A TYPE_MAP=(); declare -A DB_MAP=(); APK_IDS=(); APK_TYPES=(); APK_FILES=()
@@ -288,10 +285,10 @@ main() {
   
   say "Bắt đầu cài đặt..."
   for idx in "${!APK_IDS[@]}"; do
-    id="${APK_IDS[$idx]}"; type="${APK_TYPES[$idx]}"; filename="${APK_FILES[$idx]}"; f="$WORK/$id.apk"; code=$(cat "$WORK/$id.status" 2>/dev/null)
+    id="${APK_IDS[$idx]}"; type="${APK_TYPES[$idx]}"; filename="${APK_FILES[$idx]}"; f="$WORK/$id.apk"
     printf '[Clone %s - %s] Cài %s... ' "$id" "$type" "$filename"
     
-    if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
+    if [ ! -s "$f" ]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
     
     before=$(rsu "pm list packages" | tr -d '\r' | sort)
     
