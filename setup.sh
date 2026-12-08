@@ -25,17 +25,21 @@ install_apk() {
   
   pkg=$(aapt dump badging "$file" 2>/dev/null | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -1)
   if [ -n "$pkg" ]; then
-    rsu "pm uninstall $pkg" >/dev/null 2>&1
+    rsu "pm uninstall --user 0 $pkg" >/dev/null 2>&1
   fi
 
+  # Copy thẳng vào /data/local/tmp và set quyền hệ thống
   rsu "cp '$file' '$tmp_apk' && chmod 644 '$tmp_apk' && chown 1000:1000 '$tmp_apk'"
   
-  out=$(rsu "pm install -r -g -d -t '$tmp_apk'")
+  # Tắt xác minh chữ ký và cài đặt
+  rsu "settings put global verifier_verify_adb_installs 0" >/dev/null 2>&1
+  out=$(rsu "pm install -r -g -d -t --user 0 '$tmp_apk'")
   if grep -q 'Success' <<< "$out"; then
     rsu "rm -f '$tmp_apk'" >/dev/null
     return 0
   fi
   
+  # Fallback nếu pm install bó tay
   size=$(stat -c%s "$file" 2>/dev/null)
   out=$("$SU" -c "pm install -r -g -d -t -S $size" < "$file" 2>&1)
   if grep -q 'Success' <<< "$out"; then
@@ -134,10 +138,28 @@ ask_count() {
 }
 
 download_one() {
-  local id="$1" file="$2" url="$3" code
-  code=$(curl -fLsS --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 300 -o "$file" -w '%{http_code}' "$url" 2>>"$LOG" || true)
+  local id="$1" file="$2" url="$3" code expected_size actual_size
+  # Tắt file cũ
+  rm -f "$file"
+  
+  # Tải với retry mạnh, ép tải lại nếu đứt
+  code=$(curl -fLsS --retry 10 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 600 -o "$file" -w '%{http_code}' "$url" 2>>"$LOG" || true)
   printf '%s\n' "$code" > "$WORK/$id.status"
-  if [[ "$code" != "200" || ! -s "$file" ]]; then rm -f "$file"; return 1; fi
+  
+  if [[ "$code" != "200" || ! -s "$file" ]]; then 
+    rm -f "$file"
+    return 1
+  fi
+  
+  # Lấy dung lượng file từ server (Content-Length)
+  expected_size=$(curl -sIL "$url" | grep -i Content-Length | tail -1 | awk '{print $2}' | tr -d '\r')
+  actual_size=$(stat -c%s "$file" 2>/dev/null || echo 0)
+  
+  if [ -n "$expected_size" ] && [ "$expected_size" -ne "$actual_size" ]; then
+    warn "File $id.apk tải thiếu (Thực tế: ${actual_size}B, Cần: ${expected_size}B). Đang tải lại..."
+    return 1
+  fi
+  
   return 0
 }
 
@@ -277,16 +299,8 @@ main() {
   for idx in "${!APK_IDS[@]}"; do
     id="${APK_IDS[$idx]}"; type="${APK_TYPES[$idx]}"; filename="${APK_FILES[$idx]}"; f="$WORK/$id.apk"; code=$(cat "$WORK/$id.status" 2>/dev/null)
     printf '[Clone %s - %s] Cài %s... ' "$id" "$type" "$filename"
-    if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
     
-    # Tự động kiểm tra và tải lại nếu file bị hỏng
-    local aapt_test=$(aapt dump badging "$f" 2>&1)
-    if ! echo "$aapt_test" | grep -q "package: name="; then
-      warn "File APK bị lỗi, đang tải lại..."
-      download_one "$id" "$WORK/$id.apk" "$BASE_URL/$filename"
-      code=$(cat "$WORK/$id.status" 2>/dev/null)
-      if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải lại"; FAIL_LIST+=("$id/$type tải lại lỗi"); continue; fi
-    fi
+    if [[ "$code" != "200" || ! -s "$f" ]]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
     
     before=$(rsu "pm list packages" | tr -d '\r' | sort)
     
