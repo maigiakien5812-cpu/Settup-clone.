@@ -3,10 +3,8 @@ GH_USER="maigiakien5812-cpu"
 GH_REPO="Settup-clone."
 GH_TAG="apk"
 TARGET_SW=750
-PACKAGES=(curl wget git python nano tsu aapt)
+PACKAGES=(curl wget git python nano tsu aapt aria2 unzip)
 BASE_URL="https://github.com/${GH_USER}/${GH_REPO}/releases/download/${GH_TAG}"
-
-# Tải file trực tiếp vào thẻ nhớ
 WORK="/sdcard/Download/clone_apks"
 LOG="$WORK/setup.log"
 BANANA_KEY="ef4d29d899ff8d487914fd0f"
@@ -30,7 +28,7 @@ install_apk() {
 
   size=$(stat -c%s "$file" 2>/dev/null)
   
-  # PHƯƠNG PHÁP STREAM: Chống lỗi hỏng file khi copy
+  # Cài đặt qua luồng (Stream) chống lỗi copy file
   session=$(rsu "pm install-create -r -g -d -t -S $size" | grep -oE '\[[0-9]+\]' | tr -d '[]')
   if [ -n "$session" ]; then
     "$SU" -c "pm install-write -S $size $session base.apk" < "$file" >/dev/null 2>&1
@@ -40,7 +38,7 @@ install_apk() {
     fi
   fi
 
-  # Fallback nếu Stream thất bại
+  # Phương án dự phòng
   out=$(rsu "pm install -r -g -d -t --user 0 '$file'")
   if grep -q 'Success' <<< "$out"; then
     return 0
@@ -59,7 +57,6 @@ setup_termux_packages() {
     export DEBIAN_FRONTEND=noninteractive
     pkg install -y "${missing[@]}" >>"$LOG" 2>&1
   fi
-  command -v wget >/dev/null 2>&1 || { err "Không có wget."; return 1; }
 }
 
 make_delta_config() {
@@ -137,16 +134,25 @@ ask_count() {
 
 download_one() {
   local id="$1" file="$2" url="$3"
-  rm -f "$file"
+  local retry=0
   
-  # Dùng wget thay vì curl để tải file lớn ổn định hơn
-  wget -q --tries=10 --timeout=20 -O "$file" "$url" >>"$LOG" 2>&1
-  
-  if [ $? -ne 0 ] || [ ! -s "$file" ]; then 
+  while [ $retry -lt 5 ]; do
     rm -f "$file"
-    return 1
-  fi
-  return 0
+    # Dùng aria2c chia nhỏ file để tải, chống đứt gánh
+    aria2c -x 4 -s 4 -k 1M --console-log-level=error --file-allocation=none -o "$(basename "$file")" -d "$(dirname "$file")" "$url" >>"$LOG" 2>&1
+    
+    if [ $? -eq 0 ] && [ -s "$file" ]; then
+      # Kiểm tra xem file tải về có bị hỏng không
+      if unzip -t "$file" >/dev/null 2>&1; then
+        return 0
+      else
+        warn "File $id.apk bị hỏng, đang tải lại..."
+      fi
+    fi
+    retry=$((retry+1))
+    sleep 2
+  done
+  return 1
 }
 
 check_cookie_alive() {
@@ -265,7 +271,7 @@ main() {
   TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
   
   QB_MSG="QuickBubble: chưa cài"; qb="$WORK/QuickBubble.apk"
-  printf 'Tải QuickBubble... '; wget -q -O "$qb" "$BASE_URL/QuickBubble.apk" >>"$LOG" 2>&1
+  printf 'Tải QuickBubble... '; aria2c -x 4 -s 4 --console-log-level=error -o "QuickBubble.apk" -d "$WORK" "$BASE_URL/QuickBubble.apk" >>"$LOG" 2>&1
   if [ $? -eq 0 ] && [ -s "$qb" ]; then 
     if install_apk "$qb" "QuickBubble"; then echo "OK"; QB_MSG="QuickBubble: đã cài"; else echo "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi
   else echo "lỗi tải"; QB_MSG="QuickBubble: lỗi tải"; fi
