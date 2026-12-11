@@ -259,6 +259,7 @@ load_cookies() {
 
 collect_answers() {
   mkdir -p "$SAVE"
+  stty sane </dev/tty 2>/dev/null          # su có thể để terminal bị kẹt, gõ không ăn
   VALID_COOKIES=()
   if [[ -z "${REASK:-}" && -f "$ANSWERS" ]]; then
     source "$ANSWERS"
@@ -756,12 +757,12 @@ main() {
   SU=""; for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi; done
   if [[ -z "$SU" ]] || ! "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then err "Không có root."; return 1; fi
   say "Đã có root."
-  auto_yes
-  collect_answers
   
   SIZE=$(rsu "wm size" | grep -i physical | grep -oE '[0-9]+x[0-9]+' | head -1); [[ -z "$SIZE" ]] && SIZE=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | head -1)
   if [[ -n "$SIZE" ]]; then W=${SIZE%x*}; H=${SIZE#*x}; SMALL=$(( W < H ? W : H )); DPI=$(( SMALL * 160 / TARGET_SW )); rsu "wm density $DPI" >/dev/null; say "Đã chỉnh DPI $DPI."; fi
   
+  collect_answers
+  auto_yes
   setup_termux_packages || return 1
 
   TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
