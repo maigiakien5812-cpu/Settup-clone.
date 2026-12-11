@@ -618,19 +618,18 @@ open_game() {
 
 # sau khi bấm Receive Key: qua màn chào của Chrome (nếu có) rồi bấm Copy
 copy_in_chrome() {
-  local start=$SECONDS r closed=0
+  local start r
+  sleep 8                                   # cho Delta kịp mở Chrome
+  rsu "am force-stop '$1'" >/dev/null       # đóng game: cửa sổ nổi che nút Copy
+  start=$SECONDS
   while (( SECONDS - start < 90 )); do
-    local names="copy nologin noshow"
-    (( SECONDS - start > 10 )) && names+=" receive"   # lỡ bấm hụt thì bấm lại
-    if r=$(find_btn $names); then
+    if r=$(find_btn copy nologin); then
+      sleep 1; r=$(find_btn copy nologin) || continue
       tap_btn "$r"
-      [[ "$r" == copy* ]] && { sleep 2; return 0; }
-      [[ "$r" == nologin* ]] && say "Đã bỏ qua đăng nhập Chrome."
-      sleep 4
-    elif (( closed == 0 && SECONDS - start > 25 )); then
-      rsu "am force-stop '$1'" >/dev/null; closed=1   # phòng khi cửa sổ game che Chrome
+      [[ "$r" == copy* ]] && { say "Đã bấm Copy."; sleep 2; return 0; }
+      say "Đã bỏ qua đăng nhập Chrome."; sleep 4
     fi
-    sleep 2
+    sleep 1
   done
   return 1
 }
