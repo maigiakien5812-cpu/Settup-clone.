@@ -10,7 +10,8 @@ BANANA_KEY="ef4d29d899ff8d487914fd0f"
 CONFIG_NAME="config kaitun banana.txt"
 
 GRN='\033[1;32m'; YLW='\033[1;33m'; RED='\033[1;31m'; RST='\033[0m'
-say()  { printf "%b[+]%b %s\n" "$GRN" "$RST" "$*"; }
+fix_tty() { { stty sane </dev/tty; } 2>/dev/null; }
+say()  { fix_tty; printf "%b[+]%b %s\n" "$GRN" "$RST" "$*"; }
 warn() { printf "%b[!]%b %s\n" "$YLW" "$RST" "$*"; }
 err()  { printf "%b[x]%b %s\n" "$RED" "$RST" "$*"; }
 rsu() { "$SU" -c "$1" </dev/null 2>&1; }
@@ -161,7 +162,8 @@ read_cookies_interactive() {
 }
 
 inject_cookie_db() {
-  local pkg="$1" cookie="$2" i="$3" dir="/data/data/$pkg" db="${DB_MAP[$i]:-}" tmp="$WORK/cookies_$i.db" res uid gid
+  local pkg="$1" cookie="$2" i="$3"
+  local dir="/data/data/$pkg" db="${DB_MAP[$i]:-}" tmp="$WORK/cookies_$i.db" res uid gid
   if [ -z "$db" ] || ! rsu "[ -f '$db' ] && echo yes" | grep -q yes; then db=$(rsu "find /data/data/$pkg /data/user/0/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r'); fi
   if [ -z "$db" ] || ! rsu "[ -f '$db' ] && echo yes" | grep -q yes; then return 2; fi
   rsu "am force-stop '$pkg'" >/dev/null; sleep 1; rsu "rm -f '$db-journal' '$db-wal' '$db-shm'" >/dev/null
@@ -257,12 +259,35 @@ load_cookies() {
   fi
 }
 
+ask_game() {
+  local v
+  while true; do
+    printf 'ID game cho tất cả tab vào sau khi nhập key (Enter=bỏ qua): '; IFS= read -r v </dev/tty || v=""
+    v=${v//$'\r'/}
+    [[ "$v" =~ games/([0-9]+) ]] && v=${BASH_REMATCH[1]}     # dán cả link cũng được
+    [[ -z "$v" || "$v" =~ ^[0-9]+$ ]] && break
+    warn "Chỉ nhập số ID hoặc link game."
+  done
+  GAME_ID=$v
+}
+
+set_game() {                 # bash setup.sh game [ID] : đổi game rồi cho tất cả tab vào
+  mkdir -p "$SAVE"; local GAME_ID=""
+  [[ -f "$ANSWERS" ]] && source "$ANSWERS"
+  [[ -n "$1" ]] && GAME_ID=$1
+  [[ "$GAME_ID" =~ ^[0-9]+$ ]] || ask_game
+  [[ -n "$GAME_ID" ]] || return 1
+  [[ -f "$ANSWERS" ]] || return 0
+  sed -i '/^GAME_ID=/d' "$ANSWERS"; echo "GAME_ID=$GAME_ID" >> "$ANSWERS"
+}
+
 collect_answers() {
   mkdir -p "$SAVE"
   stty sane </dev/tty 2>/dev/null          # su có thể để terminal bị kẹt, gõ không ăn
   VALID_COOKIES=()
   if [[ -z "${REASK:-}" && -f "$ANSWERS" ]]; then
     source "$ANSWERS"
+    grep -q '^GAME_ID=' "$ANSWERS" || { ask_game; echo "GAME_ID=$GAME_ID" >> "$ANSWERS"; }
     say "Dùng câu trả lời đã lưu (muốn đổi: bash ~/setup-clone/setup.sh hoi)"
   else
     while true; do
@@ -275,9 +300,10 @@ collect_answers() {
     echo; printf 'Cài Banana vào Delta AutoExecute? (Nhập "y" để đồng ý, Enter bỏ qua): '; IFS= read -r BANANA </dev/tty || BANANA=""
     [[ "$BANANA" =~ ^[Yy]$ ]] && BANANA=y || BANANA=n
     collect_scripts
+    ask_game
     (( DELTA_COUNT > 0 )) && ask_cookies
     # ghi sau cùng: đang hỏi dở mà thoát thì lần sau hỏi lại từ đầu
-    printf '%s\n' "DELTA_COUNT=$DELTA_COUNT" "ARCEUS_QT_COUNT=$ARCEUS_QT_COUNT" "ARCEUS_VNG_COUNT=$ARCEUS_VNG_COUNT" "BANANA=$BANANA" "SCRIPT_N=$SCRIPT_N" > "$ANSWERS"
+    printf '%s\n' "DELTA_COUNT=$DELTA_COUNT" "ARCEUS_QT_COUNT=$ARCEUS_QT_COUNT" "ARCEUS_VNG_COUNT=$ARCEUS_VNG_COUNT" "BANANA=$BANANA" "SCRIPT_N=$SCRIPT_N" "GAME_ID=$GAME_ID" > "$ANSWERS"
     return
   fi
   if (( DELTA_COUNT > 0 )); then
@@ -320,6 +346,7 @@ find_su() {
 
 write_assets() {
   mkdir -p "$KDIR" "$WORK"
+  python -c 'import numpy, PIL' >/dev/null 2>&1 || { auto_yes; pkg install -y python python-numpy python-pillow >>"$LOG" 2>&1; }
   cat > "$KDIR/find.py" <<'PYEOF'
 import sys, os
 import numpy as np
@@ -328,6 +355,16 @@ from PIL import Image
 def load(path, k):
     im = Image.open(path).convert('L')
     return im.resize((im.width // k, im.height // k), Image.LANCZOS) if k > 1 else im
+
+def ok_button(shot, x, y):
+    band = np.asarray(Image.open(shot).convert('L'))[max(y - 8, 0):y + 8]
+    last = x
+    for c in range(x, band.shape[1]):
+        if band[:, c].max() < 200:        # ra khỏi khung trắng
+            break
+        if band[:, c].min() < 180:        # có chữ
+            last = c
+    return last - 6
 
 def main(shot, names, tdir):
     w, h = Image.open(shot).size
@@ -358,7 +395,10 @@ def main(shot, names, tdir):
             if top[0] >= 0.85:
                 break
         if top[0] >= 0.75:
-            print(name, int(top[1]), int(top[2]), round(float(top[0]), 3))
+            x, y = int(top[1]), int(top[2])
+            if name == 'oldapp':     # thấy CHECK FOR UPDATE thì bấm chữ OK cùng hàng
+                x = ok_button(shot, x, y)
+            print(name, x, y, round(float(top[0]), 3))
             return
         seen.append('%s=%.2f' % (name, top[0]))
     sys.stderr.write('%dx%d khong thay: %s\n' % (w, h, ' '.join(seen)))
@@ -649,6 +689,61 @@ OSMbRoESFAeNU1Cswr4wYDHpSyfNEYRZH2VWkrSvdbghAJ9EzmsDxbk6F61hmE3Dicmmt3eHLV4Y
 geet+XkrGrgqWHrHJxJJdqmTnrSkZ03sG2q+tf9i4o2l9/wYc5ksEPqWX/4Vo4svAmFEvD1+cOEd
 pBOIeuGFfzYun8OZ7Hef7MV4ff3C8/+FcfaN4v81/gFAl7I9y1va5AAAAABJRU5ErkJggg==
 B64
+  base64 -d > "$KDIR/oldapp.png" <<'B64'
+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
+B64
 }
 
 find_btn() { rsu "screencap -p '$SHOT'" >/dev/null; python "$KDIR/find.py" "$SHOT" "$@" 2>>"$LOG"; }
@@ -659,7 +754,7 @@ tap_btn() { local x y; read -r _ x y _ <<< "$1"; rsu "input tap $x $y" >/dev/nul
 wait_tap() {
   local end=$((SECONDS + $1)) r
   while (( SECONDS < end )); do
-    if r=$(find_btn noshow "$2"); then
+    if r=$(find_btn oldapp noshow "$2"); then
       tap_btn "$r"
       [[ "$r" == "$2 "* ]] && return 0
       say "Đã tắt bảng thông báo."
@@ -669,25 +764,121 @@ wait_tap() {
   return 1
 }
 
-open_game() {
-  rsu "am force-stop '$1'" >/dev/null; sleep 1
-  local act=$(rsu "cmd package resolve-activity --brief '$1' | tail -n 1" | tr -d '\r')
-  rsu "am start -n '$act'" >/dev/null; sleep 12
-  rsu "am start -a android.intent.action.VIEW -d 'roblox://placeId=$PLACE_ID' -p '$1'" >/dev/null
+dismiss_dialogs() {          # tắt các bảng thông báo trong <số giây>
+  local end=$((SECONDS + $1)) r
+  while (( SECONDS < end )); do
+    r=$(find_btn oldapp noshow) && tap_btn "$r"
+    sleep 2
+  done
 }
 
-# sau khi bấm Receive Key: qua màn chào của Chrome (nếu có) rồi bấm Copy
+screen_size() {              # SW x SH khi máy nằm ngang
+  local s a b
+  s=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | tail -1)
+  a=${s%x*}; b=${s#*x}
+  : "${a:=1280}" "${b:=720}"
+  SW=$(( a > b ? a : b )); SH=$(( a > b ? b : a ))
+}
+
+# vị trí cửa sổ nổi của clone (App Cloner), chỉ ghi khi app đang tắt: pkg L T R B
+set_window() {
+  local f="/data/data/$1/shared_prefs/$1_preferences.xml" tmp="$WORK/window.xml" k="app_cloner_current_window_"
+  rsu "cat '$f'" > "$tmp"
+  grep -q '<map' "$tmp" || return 1
+  sed -i -e 's#<map */>#<map>\n</map>#' -e "/name=\"$k\(left\|top\|right\|bottom\)\"/d" \
+    -e "s#</map>#<int name=\"${k}left\" value=\"$2\" />\n<int name=\"${k}top\" value=\"$3\" />\n<int name=\"${k}right\" value=\"$4\" />\n<int name=\"${k}bottom\" value=\"$5\" />\n</map>#" "$tmp"
+  grep -q "${k}left" "$tmp" && rsu "cat '$tmp' > '$f'" >/dev/null    # ghi đè nội dung, giữ nguyên chủ file
+}
+
+resize_task() {              # dự phòng: chỉnh cửa sổ đang mở
+  local tid
+  tid=$(rsu "am stack list" | grep -m1 "taskId=[0-9]*: $1/" | sed -n 's/.*taskId=\([0-9]*\).*/\1/p')
+  [[ -n "$tid" ]] && rsu "am task resize $tid $2 $3 $4 $5" >/dev/null
+}
+
+# open_game <pkg> <id game> [L T R B]
+open_game() {
+  rsu "am force-stop '$1'" >/dev/null; sleep 1
+  [[ -n "${3:-}" ]] && set_window "$1" "$3" "$4" "$5" "$6"
+  local act=$(rsu "cmd package resolve-activity --brief '$1' | tail -n 1" | tr -d '\r')
+  rsu "am start -n '$act'" >/dev/null; sleep 6
+  dismiss_dialogs 6
+  rsu "am start -a android.intent.action.VIEW -d 'roblox://placeId=$2' -p '$1'" >/dev/null
+}
+
+open_center() {              # một cửa sổ ở giữa, đúng cỡ để dò nút
+  screen_size
+  open_game "$1" "$PLACE_ID" $((SW*20/100)) $((SH*147/1000)) $((SW*80/100)) $((SH*80/100))
+}
+
+# tất cả clone vào game đã chọn, xếp 4 góc (hơn 4 thì chồng lại từ góc đầu)
+join_all() {
+  [[ -f "$ANSWERS" ]] && source "$ANSWERS"
+  [[ -n "${GAME_ID:-}" ]] || return 0
+  [[ -s "$PKG_LIST" ]] || { warn "Chưa có danh sách clone, chạy full một lần trước."; return 1; }
+  local pkgs=() p i=0 l t r b top=24 midx midy
+  mapfile -t pkgs < <(awk '{print $2}' "$PKG_LIST")
+  screen_size; midx=$((SW/2)); midy=$(( top + (SH-top)/2 ))
+  for p in "${pkgs[@]}"; do rsu "am force-stop '$p'" >/dev/null; done
+  for p in "${pkgs[@]}"; do
+    case $((i % 4)) in
+      0) l=0;     t=$top;  r=$midx; b=$midy ;;
+      1) l=$midx; t=$top;  r=$SW;   b=$midy ;;
+      2) l=0;     t=$midy; r=$midx; b=$SH ;;
+      3) l=$midx; t=$midy; r=$SW;   b=$SH ;;
+    esac
+    say "Clone $((i+1)): vào game $GAME_ID..."
+    open_game "$p" "$GAME_ID" $l $t $r $b
+    resize_task "$p" $l $t $r $b
+    dismiss_dialogs 15
+    i=$((i+1))
+  done
+  say "Đã mở $i clone."
+}
+
+KEY_SAVE="/sdcard/Download/delta_key.txt"
+
+read_dump_key() {            # tìm KEY_... đang hiện trên màn hình
+  local ui="$WORK/ui.xml"
+  : > "$ui"
+  rsu "uiautomator dump '$ui'" >/dev/null
+  grep -oE 'KEY_[A-Za-z0-9]{16,}' "$ui" | head -1
+}
+
+read_url_bar_key() {         # dự phòng: dán vào thanh địa chỉ rồi đọc lại
+  local box x1 y1 x2 y2 k
+  box=$(grep -oE 'resource-id="com.android.chrome:id/url_bar"[^>]*' "$WORK/ui.xml" | grep -oE 'bounds="[^"]*"' | head -1)
+  [[ -n "$box" ]] || return 1
+  read -r x1 y1 x2 y2 <<< "$(grep -oE '[0-9]+' <<< "$box" | tr '\n' ' ')"
+  rsu "input tap $(( (x1+x2)/2 )) $(( (y1+y2)/2 ))" >/dev/null; sleep 1
+  rsu "input keyevent 279" >/dev/null; sleep 1
+  k=$(read_dump_key)
+  rsu "input keyevent 4" >/dev/null; sleep 1
+  [[ -n "$k" ]] && echo "$k"
+}
+
+# sau khi bấm Receive Key: lấy cho được key rồi mới quay lại game
 copy_in_chrome() {
-  local start=$SECONDS r closed=0
-  while (( SECONDS - start < 90 )); do
-    local names="copy nologin noshow"
-    if r=$(find_btn $names); then
+  local start=$SECONDS r closed=0 tapped=0
+  DKEY=""
+  while (( SECONDS - start < 150 )); do
+    if r=$(find_btn oldapp noshow nologin copy); then
       tap_btn "$r"
-      [[ "$r" == copy* ]] && { sleep 2; return 0; }
-      [[ "$r" == nologin* ]] && say "Đã bỏ qua đăng nhập Chrome."
-      sleep 4
-    elif (( closed == 0 && SECONDS - start > 10 )); then
-      rsu "am force-stop '$1'" >/dev/null; closed=1   # phòng khi cửa sổ game che Chrome
+      case $r in
+        nologin*) say "Đã bỏ qua đăng nhập Chrome."; sleep 4 ;;
+        copy*) (( tapped )) || { tapped=$SECONDS; say "Đã bấm Copy."; }; sleep 1 ;;
+      esac
+    fi
+    DKEY=$(read_dump_key)
+    [[ -z "$DKEY" ]] && (( tapped )) && DKEY=$(read_url_bar_key)
+    if [[ -n "$DKEY" ]]; then
+      echo "$DKEY" > "$KEY_SAVE"; say "Đã lưu key vào $KEY_SAVE"; return 0
+    fi
+    if (( closed == 0 && SECONDS - start > 10 )) && { [[ -n "$(rsu 'pidof com.android.chrome')" ]] || (( SECONDS - start > 30 )); }; then
+      rsu "am force-stop '$1'" >/dev/null; closed=1    # đóng game: cửa sổ nổi che trang web
+    fi
+    if (( tapped && SECONDS - tapped > 40 )); then
+      warn "Đã bấm Copy nhưng không đọc được key, thử dán từ bộ nhớ."; return 0
     fi
     sleep 2
   done
@@ -728,18 +919,19 @@ getkey_run() {
   rsu "am force-stop com.android.chrome" >/dev/null
   for try in 1 2; do
     say "Vào game $PLACE_ID (lần $try)..."
-    open_game "$pkg"
+    open_center "$pkg"
     wait_tap 120 receive || continue
     say "Đã bấm Receive Key, chờ Chrome..."
     if copy_in_chrome "$pkg"; then got=1; break; fi
   done
   (( got )) || { fail_key "Không lấy được key (không thấy Receive Key hoặc Copy)"; return 1; }
 
-  say "Đã Copy. Mở lại game để nhập key..."
-  open_game "$pkg"
+  say "Mở lại game để nhập key..."
+  open_center "$pkg"
   wait_tap 120 keybox || { fail_key "Không thấy ô Key_example"; return 1; }
   sleep 1
-  rsu "input keyevent 279" >/dev/null; sleep 1   # dán
+  if [[ -n "$DKEY" ]]; then rsu "input text '$DKEY'" >/dev/null     # gõ key đã lưu
+  else rsu "input keyevent 279" >/dev/null; fi; sleep 1
   rsu "input keyevent 66" >/dev/null; sleep 2    # đóng bàn phím
   wait_tap 20 cont || { fail_key "Không thấy nút Continue"; return 1; }
   sleep 2
@@ -747,12 +939,14 @@ getkey_run() {
   rsu "screencap -p /sdcard/Download/getkey.png" >/dev/null
   local stuck=0; find_btn cont >/dev/null && stuck=1
   close_all "$pkg"
-  rsu "am start -n com.termux/.app.TermuxActivity" >/dev/null
+  (( stuck )) && rsu "am start -n com.termux/.app.TermuxActivity" >/dev/null
   if (( stuck )); then warn "Bảng key vẫn còn sau Continue, kiểm tra /sdcard/Download/getkey.png"; return 1; fi
   say "Xong, đã nhập key."
+  join_all
 }
 
 main() {
+  fix_tty
   mkdir -p "$WORK"; chmod 777 "$WORK"; : > "$LOG"; termux-wake-lock >/dev/null 2>&1 || true
   SU=""; for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi; done
   if [[ -z "$SU" ]] || ! "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then err "Không có root."; return 1; fi
@@ -823,12 +1017,13 @@ main() {
   
   mkdir -p "$(dirname "$PKG_LIST")"; : > "$PKG_LIST"
   for id in "${OK_LIST[@]}"; do echo "${TYPE_MAP[$id]} ${PKG_MAP[$id]}" >> "$PKG_LIST"; done
-  if grep -q '^delta ' "$PKG_LIST"; then getkey_run || warn "Chưa lấy được key."; fi
+  if grep -q '^delta ' "$PKG_LIST"; then getkey_run || warn "Chưa lấy được key."; else find_su && write_assets && join_all; fi
 
   echo "=================================================="; say "HOÀN TẤT"; echo "Cài thành công: ${#OK_LIST[@]}/$TOTAL clone"; ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"; echo "$QB_MSG"; echo "$DELTA_MSG"; echo "$LOGIN_DELTA_MSG"; echo "Login ArceusX: TỰ ĐĂNG NHẬP THỦ CÔNG"; echo "Log: $LOG"; echo "=================================================="
 }
 case "${1:-}" in
   getkey) getkey_run ;;
   hoi)    REASK=1; main ;;
+  game)   set_game "${2:-}" && find_su && write_assets && join_all ;;
   *)      main "$@" ;;
 esac
