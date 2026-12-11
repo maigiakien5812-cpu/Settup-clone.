@@ -259,25 +259,42 @@ load_cookies() {
   fi
 }
 
+# danh sách game: thêm game mới thì thêm 1 dòng "Tên|ID"
+GAMES=(
+  "Blox Fruits|2753915549"
+  "Grow a Garden|126884695634066"
+  "99 Nights in the Forest|79546208627805"
+  "Steal a Brainrot|109983668079237"
+  "Fisch|16732694052"
+  "Pet Simulator 99|8737899170"
+)
+
 ask_game() {
-  local v
+  local v i
+  echo; say "CHỌN GAME cho tất cả tab vào sau khi nhập key:"
+  for i in "${!GAMES[@]}"; do printf '  %d) %s\n' $((i+1)) "${GAMES[$i]%|*}"; done
+  printf '  Enter = tự nhập ID game khác\n'
   while true; do
-    printf 'ID game cho tất cả tab vào sau khi nhập key (Enter=bỏ qua): '; IFS= read -r v </dev/tty || v=""
-    v=${v//$'\r'/}
+    printf 'Chọn số: '; IFS= read -r v </dev/tty || v=""
+    v=${v//[$'\r ']/}
+    if [[ -z "$v" ]]; then
+      printf 'Nhập ID hoặc link game (Enter=không vào game): '; IFS= read -r v </dev/tty || v=""
+      v=${v//[$'\r ']/}
+      [[ -z "$v" ]] && { GAME_ID=""; return; }
+    elif [[ "$v" =~ ^[0-9]{1,2}$ ]]; then
+      (( 10#$v >= 1 && 10#$v <= ${#GAMES[@]} )) && { GAME_ID=${GAMES[$((10#$v - 1))]#*|}; say "Đã chọn: ${GAMES[$((10#$v - 1))]%|*}"; return; }
+    fi
     [[ "$v" =~ games/([0-9]+) ]] && v=${BASH_REMATCH[1]}     # dán cả link cũng được
-    [[ -z "$v" || "$v" =~ ^[0-9]+$ ]] && break
-    warn "Chỉ nhập số ID hoặc link game."
+    [[ "$v" =~ ^[0-9]{4,}$ ]] && { GAME_ID=$v; return; }
+    warn "Chọn số 1-${#GAMES[@]}, hoặc Enter để nhập ID."
   done
-  GAME_ID=$v
 }
 
-set_game() {                 # bash setup.sh game [ID] : đổi game rồi cho tất cả tab vào
+set_game() {                 # bash setup.sh game [ID] : chọn game rồi cho tất cả tab vào
   mkdir -p "$SAVE"; local GAME_ID=""
-  [[ -f "$ANSWERS" ]] && source "$ANSWERS"
-  [[ -n "$1" ]] && GAME_ID=$1
-  [[ "$GAME_ID" =~ ^[0-9]+$ ]] || ask_game
+  if [[ "$1" =~ ^[0-9]{4,}$ ]]; then GAME_ID=$1; else ask_game; fi
   [[ -n "$GAME_ID" ]] || return 1
-  [[ -f "$ANSWERS" ]] || return 0
+  [[ -f "$ANSWERS" ]] || { PICKED_GAME=$GAME_ID; return 0; }
   sed -i '/^GAME_ID=/d' "$ANSWERS"; echo "GAME_ID=$GAME_ID" >> "$ANSWERS"
 }
 
@@ -814,7 +831,8 @@ open_center() {              # một cửa sổ ở giữa, đúng cỡ để d�
 # tất cả clone vào game đã chọn, xếp 4 góc (hơn 4 thì chồng lại từ góc đầu)
 join_all() {
   [[ -f "$ANSWERS" ]] && source "$ANSWERS"
-  [[ -n "${GAME_ID:-}" ]] || return 0
+  GAME_ID=${PICKED_GAME:-${GAME_ID:-}}
+  [[ -n "$GAME_ID" ]] || return 0
   [[ -s "$PKG_LIST" ]] || { warn "Chưa có danh sách clone, chạy full một lần trước."; return 1; }
   local pkgs=() p i=0 l t r b top=24 midx midy
   mapfile -t pkgs < <(awk '{print $2}' "$PKG_LIST")
