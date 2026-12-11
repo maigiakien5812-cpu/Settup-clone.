@@ -244,6 +244,394 @@ init_apps_data() {
   rsu "settings put system user_rotation '$OLD_ROT'" >/dev/null; rsu "settings put system accelerometer_rotation '$OLD_ACCEL'" >/dev/null
 }
 
+# ===== LẤY KEY DELTA (tự dò nút bằng ảnh) =====
+PLACE_ID="189707"
+KDIR="$HOME/setup-clone/getkey"
+PKG_LIST="$HOME/setup-clone/pkgs.txt"
+SHOT="$WORK/screen.png"
+
+find_su() {
+  SU=""; local p
+  for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do
+    command -v "$p" >/dev/null 2>&1 && { SU="$p"; break; }
+  done
+  [[ -n "$SU" ]] && "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'
+}
+
+write_assets() {
+  mkdir -p "$KDIR" "$WORK"
+  cat > "$KDIR/find.py" <<'PYEOF'
+import sys, os
+import numpy as np
+from PIL import Image
+
+def load(path, k):
+    im = Image.open(path).convert('L')
+    return im.resize((im.width // k, im.height // k), Image.LANCZOS) if k > 1 else im
+
+def main(shot, names, tdir):
+    w, h = Image.open(shot).size
+    k = 2 if max(w, h) > 1400 else 1
+    I = np.asarray(load(shot, k), np.float64)
+    H, W = I.shape
+    size = (H + 256, W + 512)
+    FI = np.fft.rfft2(I, size)
+    S = np.pad(I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+    S2 = np.pad(I * I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+    box = lambda A, th, tw: A[th:, tw:] - A[:-th, tw:] - A[th:, :-tw] + A[:-th, :-tw]
+    best = (0, None, 0, 0)
+    # thử 1.0 trước, khớp chắc thì dừng luôn cho nhanh
+    scales = sorted([0.5 * 1.045 ** i for i in range(26)] + [1.0], key=lambda s: abs(s - 1))
+    for s in scales:
+        for name in names:
+            t = Image.open(os.path.join(tdir, name + '.png')).convert('L')
+            tw, th = round(t.width * s / k), round(t.height * s / k)
+            if tw < 12 or th < 7 or tw > min(W, 512) or th > min(H, 256):
+                continue
+            T = np.asarray(t.resize((tw, th), Image.LANCZOS), np.float64)
+            T -= T.mean()
+            num = np.fft.irfft2(FI * np.conj(np.fft.rfft2(T, size)), size)[:H - th + 1, :W - tw + 1]
+            var = box(S2, th, tw) - box(S, th, tw) ** 2 / (tw * th)
+            ok = var > tw * th * 25
+            score = np.where(ok, num / np.sqrt(np.where(ok, var, 1) * (T * T).sum()), 0)
+            y, x = np.unravel_index(score.argmax(), score.shape)
+            if score[y, x] > best[0]:
+                best = (score[y, x], name, (x + tw / 2) * k, (y + th / 2) * k)
+        if best[0] >= 0.9:
+            break
+    if best[0] < 0.75:
+        sys.exit(1)
+    print(best[1], int(best[2]), int(best[3]), round(float(best[0]), 3))
+
+main(sys.argv[1], sys.argv[2:], os.path.dirname(os.path.abspath(sys.argv[0])))
+PYEOF
+  base64 -d > "$KDIR/receive.png" <<'B64'
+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
+x9O1eZG3eQ7KpPnqlQ/M9ZXrF/8OYZ556AVyOsnTPU4JBPO4Xf+XGWI3nVVCD9G26SvG48Oc37wB
+IK42evfcFGjGqBPORADoXH8yrfyhtPHM71BgrgfXn70IMQ/ngTmYpMrqbnLUMIUutysa2LDZmqqP
+yslchiGl3WJZLxctT6nIo66j3RTLpZpp0fRx3K57V9uJcmk+VPLGxDTD1gjA3EGrpKtpdDpDiuPW
+TqJUnNty3hj3+6vJZdwajuhrWjEO+udO0M0X8uVOn2hlZndcIL3L41wi6Vs33LNruBgSG9W/7KsE
+anql1CO0aWxma6Q1jx3IpuOSplHI1rwO1T9M9u3xu3Sx9CjdU4oV+80wzCTuT6uRzaVhYg5miNbb
+rL71ON1XS2Xr1A5E++X93hm47uArLZ/YdUcd/zKXzx2wNtEOaHviUzDrO7oGVmfE6/lrYwRKogcH
+L2O76tazf3bIeXIvV9R9hgqHE+c8Xc0W84RJsWAetEeVVObkiKAsE3rmAAtzhFnnD3SJWec8rF1/
+S0t/cBTIChLSmPHEjcAbwW/mirv6cXPeP81sZ8sGAUlh5eZsRq2Ln+ckMC/mkdXruch4uwdkduOL
+k9zRlWfNL/52UNHjSKZms+cxpw61LUMDf3BVN+fBJ72akY4zd9i6cCmfXsQs6nQsPcmsCwco+sPn
+vf1CSkPHvmq44nRRXjwhqf/+U62UeRLY87dBraRrSGY3F1aA6I06qSwZNN3V0Lksl/E59uwAwO98
+DpuuEgPas+3+VkIiw/Y700faHQ77FQ088+LMIeTUGm3lYmxmnV174Jrv7fGcw86oTlLYaHkCg95Y
+w+2cBpP+uza/kdfKsI6tEeHzm1ecxEGVg/bQqpY1KRhf1gcswRg4Lh2ZJonWDm7V4oWJqiEJfMpQ
+kuMSeD5hiIqiSAxoEAR8QEVVkREY9X2+FcmKIjNkxCcUJFWVmMOnGUzIEvO5E/nEL8dknkCCh4mN
+IR4X8vzmpIzMdyliTJYRMPADkssA2fj9rvLm0xcMmZgE+ZkLFVdr0zJPowXia1sais4VTrzRThbN
+nuGAKHYkURwMEAX0Lxe3xarI9RXzLYQjaXiOdPKThKzsJEd/f9eNKpizLAMt8YwXWgkwkoSomO6j
+pWUx94vVQLCF20VUBlx+9WC1+0TPxJuAaKEQkoutarltMsTMXjEOnv2+MVjV1u3FYEUcxcNhePXe
+a/WJSku3rWiJPAuKTFhbexbbTLj0Lc5b7jiMzQZpiZmvX/bJ+mK4DPSdxJe2hUNWG9Zi3RbXRN64
+awUWzWcVgzUPLGN/y0Y0imkVHNOc8+a3svXO94s/Kvqe34z9EPR/Fb8P+i9RbxysyWmJtQAAAABJ
+RU5ErkJggg==
+B64
+  base64 -d > "$KDIR/cont.png" <<'B64'
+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
+AAAAAElFTkSuQmCC
+B64
+  base64 -d > "$KDIR/keybox.png" <<'B64'
+iVBORw0KGgoAAAANSUhEUgAAAKgAAAAgCAAAAACjw2zdAAABCGlDQ1BJQ0MgUHJvZmlsZQAAeJx9
+kK1Ow1AYhp8DS/gJBMEEAnHExAxkIAhiaogGRwok61DtWVeztc1pCTcADoHFkRnuYLsF3EhIECgu
+YSEBTU4bcmbKq568ecT7fSBeAGotGMW5dp2O7Ho9ufKJQFDEV1lKdQT8vJfu294/XlXW+mGmgDnQ
+0F2vB6IO1KOSm4aDktuGb/I0B3FmWF+4JyD6QDNa4GCBVaqNfw+0R8NrZXezEcaX58AqsEuGi0PH
+3F8qyRiOv2H5wXbBI0zvYOfDdo0n2LqFycx29iepr/2iqgFLgwF8PcOmB9uvsH7194iKbbLY5pCQ
+EDEkRHJKjGIfySEtDjj6BabWPz+CHaivAAAHxElEQVR4XsVYWZPbyA0GmhSpg5JG0mguH2V7dytV
+echL/v8/yGMeNtl4s57D9oxkSZQoHk12I4XuJkWNPV5vZbNBzai6xCYawAegPwi/hy8KIf8BklsQ
+EuCXt/4xIp44pm0Ur/+vRrL4x4YSAAkTTmvbHx1GejImjwxltOu/WjgF7AcgK3Lr/4k8Ddwx9GQi
+iMCLRuotHG3z5eNUsKF34hat978mx4bZE5pXjx4+iigQV40pnfr0uoqQ7Wc3NH/TNqTBC6mJtjAn
+Ho6yiHwmx/482nP00Ld4EvodqYBzE31PVYTQ9bTTrsuQJAebgITwqTSWHWLY6LeAGGknm3EPCI+8
+c9vM/kaDCFT5BAC+0+nPX/1jZZT1p8P9NYjgT2NNKAiIFv9+Q9eZQrYjGM7316xLo2tc7Tg0Zh4t
+OLrWs2MgbJa1xOv+EP/cfMVxOWyoocdg3AFGrj8+zXIA8vrigQzctCPVu/iwZ9dFdOl8RpfNbWns
+a+JnA2YfsK727oORdoWEYiiN3hqUlh+HHDXtXYjxSfduRSRIb350qYri0/xik2tA0Rmcvt08WZsN
+uCbatVG/elU4/zixni681iPW3Dm56PwUVyZvDFaICKTinTcccDmNesm+eKytNolAuW7RGKldFRPD
+2G4Obm33c361+0wrzxvhHHX+I0AwvlTxRrnqdb0TCGSyGqodoD8LHlLdMhQh6EcdpCrdlRhM5ZIA
+/OHoU1aFg6iDmCdbTYDCP6t2w7BDRR5DMOz6JNNtBYTBuUqiUEBZbKUC4XIgGEQB6GqfSN2Az1Vv
+s40AMZrOflpyPFEQNyrb5UGJ9OPr8cfK6w7lQ36ociTwR9NZICiPvQ30r/I0U6J/epEXojc97XpU
+LGShALD7srqbRwHlW6Lh6cDDPFb7CkT3lXqY9Hwsdn6852JFAs8fzSZd1OXKi2WDjWtPBmMvfN55
+u5Y2YHVJsgcCyl3SuXwILvO4aBWExnD0gm7SCnuT796tdw/R618S/zK83VUYyutCeRf9Z7cZqxPR
+fHVTidlZH2DxrvIns4vlQqDnDb376xx7oxfRTc6JiBCOn5U3mcLB5M27TVqH1LUnDqsYnk+znemm
+bKg3eoMmKTaJJF2uJ+eFf/Jxw1l3yKHeudqtM4WF1xuVixXOx90gzJeSIM2l1H44m94bQ7HaxWkp
+vP5ULtd7JbAbZUtCQBmvthLyqhdOF9ocPZhX8TrXKEUwrtL6sLrqiaDfvfTTMKv7rxi+FJwPmqQE
+0Kvu1RT8XeI6ge0nMDi/20EAiEU8Le93wfhEdPI4IaC954cCJQw9s1fs7zMFer+cFXe5ApUsv+sb
+3JLbbQWQl8Fkvi64pDCa36bQBYBsN8nbxeSg9p4lHyH8/p+FQtOY1eJHe4tLThQqk/U8v0s1t4Em
+ol5n8PzcFKzwMSHY3r6O5O1aIYj+7DwUgIHbrqQpQlWoMrcL0zc9zLfKFP52NPEL1oSd/osr0y48
+H9afGcoXZHoP42iqFpYaUBnbOuP7H4DSxZCWLoFrQUHrvaHXALRBoLLTBVUJQjwblqkGbxQ52qUV
+L7TS2himtSEPAnVl7/CSPLQuI61yNK0F9coVdIuPIsTLNVThCGNl0lAbUn+gd3JTlFtjYYv3UXX3
+oAAEZxch+QOqoBsUCP45/bLJMXwZ8XbU7Cx3vSbFza3HMbBeio65aM1NWNyuFSvUvKXGr+FwpFdr
+ovQ6G7zqA/EtZOJqKRMZbcBucmtupJJFvy/IPGAcRi82N4vTM2BmU6wkYqdj+7l73qLFBiytKDzx
+DeCRSJSBUslq0DXmmbZa164rJjamLJFUtpjNc22bgrn7HEfkvuqOYeNNfRLC/iHCh6wiL4riXJ2M
+aJN3roaTXaXJC7XuTIfC0tc2w3L28n2kYHj1cVtiGM1hYe952q9OcJlW6A96saxq7J2hlisTaFzg
+dKoLRsjvO06hbY83N6oD3gAhANL3b4LSLyCYnCrlnfXW270/HpxXuyrrzGIVTAYGFmxZak92MdYU
+nkpMRf9k+GlZCo4hJvevPe1J7E5HytzmRhr2ZNxEArV5++wsSQm9yV/dHbR8W2pmQJq0jU/dKJDK
+5N3o9JlHqlglOInSuwL1h8urpCren754qeQunlmq1lA21sDVoy1EarsYnwko05tNrm0Jyc3Pk7Pn
+CDpbJ4fitYYS6s2/9tbPYsXUmMrbvqlTBNia93XxvmLQcXRWG6p2SRGXMhSg8qSA7L7IiSD7RHul
+N6rwdLmL44y1y1vTEVHnN8whWduNuQgofci6gqp0m2ug4npPQDJWeSBAp0lx4BXo5vrjcbNF2o/H
+Qq7d8z8bqsCs6sNywxsMQTNNxkXPEGTLRV2ytEaR5pcCIH/wl/Xfm5H3wPWbMfhg1hH0DaYteI9Z
+OR/76W/1qIGlNNTFFkHjUpu58/v23wo2PYd3oeeqtj7GbWs0HCxpiHOtyk4L5tMNNAer7aBfSseK
+HU9ubGiNTG0xI0Utj4Y89/OBSak2jocm8biP2iZi+mR7drAZ3D6Wa4DpGF+lbWZqfDiCwr16ZH5r
+g3msUnmYwQ9z+WFqaV6oc/SbpR5PfocfI5AEdtWBd3xVHs/1vyotSvLfCt9oPDJ+k/xmQ3/P38u+
+MOg/KV+Z+75JHiXdb5PP5r2vyH8AJb9PN/pIicoAAAAASUVORK5CYII=
+B64
+  base64 -d > "$KDIR/nologin.png" <<'B64'
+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
+B64
+  base64 -d > "$KDIR/copy.png" <<'B64'
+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
+B64
+}
+
+find_btn() { rsu "screencap -p '$SHOT'" >/dev/null; python "$KDIR/find.py" "$SHOT" "$@" 2>>"$LOG"; }
+
+tap_btn() { local x y; read -r _ x y _ <<< "$1"; rsu "input tap $x $y" >/dev/null; }
+
+# chờ nút hiện ra rồi bấm: wait_tap <số giây> <tên nút>
+wait_tap() {
+  local end=$((SECONDS + $1)) r
+  while (( SECONDS < end )); do
+    if find_btn "$2" >/dev/null; then
+      sleep 1                      # đợi hiệu ứng đứng yên rồi dò lại
+      if r=$(find_btn "$2"); then tap_btn "$r"; return 0; fi
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+open_game() {
+  rsu "am force-stop '$1'" >/dev/null; sleep 1
+  local act=$(rsu "cmd package resolve-activity --brief '$1' | tail -n 1" | tr -d '\r')
+  rsu "am start -n '$act'" >/dev/null; sleep 12
+  rsu "am start -a android.intent.action.VIEW -d 'roblox://placeId=$PLACE_ID' -p '$1'" >/dev/null
+}
+
+# sau khi bấm Receive Key: qua màn chào của Chrome (nếu có) rồi bấm Copy
+copy_in_chrome() {
+  local start=$SECONDS r closed=0
+  while (( SECONDS - start < 90 )); do
+    if r=$(find_btn nologin copy); then
+      sleep 1; r=$(find_btn nologin copy) || continue
+      tap_btn "$r"
+      [[ "$r" == copy* ]] && { sleep 2; return 0; }
+      say "Đã bỏ qua đăng nhập Chrome."; sleep 4
+    elif (( closed == 0 && SECONDS - start > 25 )); then
+      rsu "am force-stop '$1'" >/dev/null; closed=1   # phòng khi cửa sổ game che Chrome
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+close_all() {
+  local p
+  rsu "am force-stop com.android.chrome" >/dev/null
+  rsu "am force-stop '$1'" >/dev/null
+  [[ -f "$PKG_LIST" ]] && while read -r _ p; do rsu "am force-stop '$p'" >/dev/null; done < "$PKG_LIST"
+}
+
+fail_key() {
+  rsu "screencap -p /sdcard/Download/getkey.png" >/dev/null
+  err "$1 (xem /sdcard/Download/getkey.png)"
+  rsu "am start -n com.termux/.app.TermuxActivity" >/dev/null
+  return 1
+}
+
+getkey_run() {
+  find_su || { err "Không có root."; return 1; }
+  termux-wake-lock >/dev/null 2>&1 || true
+  python -c 'import numpy, PIL' >/dev/null 2>&1 || {
+    say "Cài thư viện dò ảnh..."; mkdir -p "$WORK"; pkg install -y python python-numpy python-pillow >>"$LOG" 2>&1; }
+  python -c 'import numpy, PIL' >/dev/null 2>&1 || { err "Không cài được numpy/pillow, xem $LOG"; return 1; }
+  write_assets
+
+  local pkg="" try got=0
+  [[ -f "$PKG_LIST" ]] && pkg=$(awk '$1=="delta"{print $2; exit}' "$PKG_LIST")
+  if [[ -z "$pkg" ]]; then
+    rsu "pm list packages" | grep -iE 'roblox|delta' | sed 's/^package://'
+    printf 'Nhập package clone Delta muốn dùng: '; read -r pkg </dev/tty
+  fi
+  [[ -n "$pkg" ]] || { err "Không có clone Delta."; return 1; }
+
+  rsu "am force-stop com.android.chrome" >/dev/null
+  for try in 1 2; do
+    say "Vào game $PLACE_ID (lần $try)..."
+    open_game "$pkg"
+    wait_tap 120 receive || continue
+    say "Đã bấm Receive Key, chờ Chrome..."
+    if copy_in_chrome "$pkg"; then got=1; break; fi
+  done
+  (( got )) || { fail_key "Không lấy được key (không thấy Receive Key hoặc Copy)"; return 1; }
+
+  say "Đã Copy. Mở lại game để nhập key..."
+  open_game "$pkg"
+  wait_tap 120 keybox || { fail_key "Không thấy ô Key_example"; return 1; }
+  sleep 1
+  rsu "input keyevent 279" >/dev/null; sleep 1   # dán
+  rsu "input keyevent 66" >/dev/null; sleep 2    # đóng bàn phím
+  wait_tap 20 cont || { fail_key "Không thấy nút Continue"; return 1; }
+  sleep 2
+
+  rsu "screencap -p /sdcard/Download/getkey.png" >/dev/null
+  local stuck=0; find_btn cont >/dev/null && stuck=1
+  close_all "$pkg"
+  rsu "am start -n com.termux/.app.TermuxActivity" >/dev/null
+  if (( stuck )); then warn "Bảng key vẫn còn sau Continue, kiểm tra /sdcard/Download/getkey.png"; return 1; fi
+  say "Xong, đã nhập key."
+}
+
 main() {
   mkdir -p "$WORK"; chmod 777 "$WORK"; : > "$LOG"; termux-wake-lock >/dev/null 2>&1 || true
   SU=""; for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi; done
@@ -315,6 +703,13 @@ main() {
   LOGIN_DELTA_MSG="Login Delta: bỏ qua"
   if ((${#OK_LIST[@]})); then init_apps_data; local delta_n=0; for id in "${OK_LIST[@]}"; do [[ "${TYPE_MAP[$id]:-}" == "delta" ]] && delta_n=$((delta_n+1)); done; if (( delta_n > 0 )); then inject_cookies_for_delta; fi; fi
   
+  mkdir -p "$(dirname "$PKG_LIST")"; : > "$PKG_LIST"
+  for id in "${OK_LIST[@]}"; do echo "${TYPE_MAP[$id]} ${PKG_MAP[$id]}" >> "$PKG_LIST"; done
+  if grep -q '^delta ' "$PKG_LIST"; then getkey_run || warn "Chưa lấy được key."; fi
+
   echo "=================================================="; say "HOÀN TẤT"; echo "Cài thành công: ${#OK_LIST[@]}/$TOTAL clone"; ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"; echo "$QB_MSG"; echo "$DELTA_MSG"; echo "$LOGIN_DELTA_MSG"; echo "Login ArceusX: TỰ ĐĂNG NHẬP THỦ CÔNG"; echo "Log: $LOG"; echo "=================================================="
 }
-main "$@"
+case "${1:-}" in
+  getkey) getkey_run ;;
+  *)      main "$@" ;;
+esac
