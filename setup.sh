@@ -274,20 +274,18 @@ def main(shot, names, tdir):
     k = 2 if max(w, h) > 1400 else 1
     I = np.asarray(load(shot, k), np.float64)
     H, W = I.shape
-    size = (H + 256, W + 512)
+    size = (H + 96, W + 320)
     FI = np.fft.rfft2(I, size)
     S = np.pad(I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
     S2 = np.pad(I * I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
     box = lambda A, th, tw: A[th:, tw:] - A[:-th, tw:] - A[th:, :-tw] + A[:-th, :-tw]
-    best = (0, None, 0, 0)
-    # thử 1.0 trước, khớp chắc thì dừng luôn cho nhanh
-    scales = sorted([0.5 * 1.045 ** i for i in range(26)] + [1.0], key=lambda s: abs(s - 1))
-    for s in scales:
-        for name in names:
-            t = Image.open(os.path.join(tdir, name + '.png')).convert('L')
-            tw, th = round(t.width * s / k), round(t.height * s / k)
-            if tw < 12 or th < 7 or tw > min(W, 512) or th > min(H, 256):
-                continue
+    base = min(w, h) / 1080          # ảnh mẫu cắt từ màn cao 1080
+    seen = []
+    for name in names:               # tên đứng trước được ưu tiên
+        t = Image.open(os.path.join(tdir, name + '.png')).convert('L')
+        top = (0, 0, 0)
+        for s in (1, 0.955, 1.045, 0.91, 1.09):
+            tw, th = round(t.width * base * s / k), round(t.height * base * s / k)
             T = np.asarray(t.resize((tw, th), Image.LANCZOS), np.float64)
             T -= T.mean()
             num = np.fft.irfft2(FI * np.conj(np.fft.rfft2(T, size)), size)[:H - th + 1, :W - tw + 1]
@@ -295,13 +293,16 @@ def main(shot, names, tdir):
             ok = var > tw * th * 25
             score = np.where(ok, num / np.sqrt(np.where(ok, var, 1) * (T * T).sum()), 0)
             y, x = np.unravel_index(score.argmax(), score.shape)
-            if score[y, x] > best[0]:
-                best = (score[y, x], name, (x + tw / 2) * k, (y + th / 2) * k)
-        if best[0] >= 0.9:
-            break
-    if best[0] < 0.75:
-        sys.exit(1)
-    print(best[1], int(best[2]), int(best[3]), round(float(best[0]), 3))
+            if score[y, x] > top[0]:
+                top = (score[y, x], (x + tw / 2) * k, (y + th / 2) * k)
+            if top[0] >= 0.85:
+                break
+        if top[0] >= 0.75:
+            print(name, int(top[1]), int(top[2]), round(float(top[0]), 3))
+            return
+        seen.append('%s=%.2f' % (name, top[0]))
+    sys.stderr.write('%dx%d khong thay: %s\n' % (w, h, ' '.join(seen)))
+    sys.exit(1)
 
 main(sys.argv[1], sys.argv[2:], os.path.dirname(os.path.abspath(sys.argv[0])))
 PYEOF
@@ -532,6 +533,62 @@ NG5FYkwHM1gufEL2AwgO9S9SskGJCJWSNTIJUOGyMeVAKQ+ddReh6tlee5ldablSxZ3HZrRuov7X
 RUMEaHWOmaoKYi8FWnHnqFcry5LMDYZ12DYlq7X+XTv4V9631se2bnOtstjH11+86i/T7uzDasGa
 2njlqmZrhVjmXA/2f65/AfBlB++ol45WAAAAAElFTkSuQmCC
 B64
+  base64 -d > "$KDIR/noshow.png" <<'B64'
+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
+B64
 }
 
 find_btn() { rsu "screencap -p '$SHOT'" >/dev/null; python "$KDIR/find.py" "$SHOT" "$@" 2>>"$LOG"; }
@@ -542,11 +599,12 @@ tap_btn() { local x y; read -r _ x y _ <<< "$1"; rsu "input tap $x $y" >/dev/nul
 wait_tap() {
   local end=$((SECONDS + $1)) r
   while (( SECONDS < end )); do
-    if find_btn "$2" >/dev/null; then
-      sleep 1                      # đợi hiệu ứng đứng yên rồi dò lại
-      if r=$(find_btn "$2"); then tap_btn "$r"; return 0; fi
+    if r=$(find_btn noshow "$2"); then
+      tap_btn "$r"
+      [[ "$r" == "$2 "* ]] && return 0
+      say "Đã tắt bảng thông báo."
     fi
-    sleep 2
+    sleep 1
   done
   return 1
 }
@@ -562,11 +620,13 @@ open_game() {
 copy_in_chrome() {
   local start=$SECONDS r closed=0
   while (( SECONDS - start < 90 )); do
-    if r=$(find_btn nologin copy); then
-      sleep 1; r=$(find_btn nologin copy) || continue
+    local names="copy nologin noshow"
+    (( SECONDS - start > 10 )) && names+=" receive"   # lỡ bấm hụt thì bấm lại
+    if r=$(find_btn $names); then
       tap_btn "$r"
       [[ "$r" == copy* ]] && { sleep 2; return 0; }
-      say "Đã bỏ qua đăng nhập Chrome."; sleep 4
+      [[ "$r" == nologin* ]] && say "Đã bỏ qua đăng nhập Chrome."
+      sleep 4
     elif (( closed == 0 && SECONDS - start > 25 )); then
       rsu "am force-stop '$1'" >/dev/null; closed=1   # phòng khi cửa sổ game che Chrome
     fi
