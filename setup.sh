@@ -84,34 +84,15 @@ find_arceus_autoexec() {
 }
 
 add_custom_scripts() {
-  local count=1 arceus_path=$(find_arceus_autoexec)
-  while true; do
-    echo; say "DÁN SCRIPT TÙY CHỈNH (Enter 1 lần bỏ qua, 3 lần lưu):"
-    local line empty_count=0 raw_input=""
-    IFS= read -r line </dev/tty || line=""
-    line=$(printf '%s' "$line" | tr -d '\r')
-    if [ -z "$line" ]; then break; fi
-    raw_input+="$line"$'\n'
-    while IFS= read -r line || [ -n "$line" ]; do
-      line=$(printf '%s' "$line" | tr -d '\r')
-      if [ -z "$line" ]; then empty_count=$((empty_count+1)); [ "$empty_count" -ge 3 ] && break; else empty_count=0; fi
-      raw_input+="$line"$'\n'
-    done </dev/tty
-    if [ -n "$raw_input" ]; then
-      local stage="$WORK/custom_script_$count.txt"
-      printf '%s' "$raw_input" > "$stage"
-      local saved_delta=0 saved_arceus=0
-      for base in /storage/emulated/0 /sdcard; do
-        if rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$stage' '$base/Delta/Autoexecute/custom_$count.txt'" >>"$LOG"; then
-          if rsu "test -f '$base/Delta/Autoexecute/custom_$count.txt' && echo OK" | grep -q OK; then say "Lưu Delta: $base/Delta/Autoexecute/custom_$count.txt"; saved_delta=1; break; fi
-        fi
-      done
-      if [ -n "$arceus_path" ]; then
-        if rsu "cp '$stage' '$arceus_path/custom_$count.txt'" >>"$LOG"; then say "Lưu ArceusX: $arceus_path/custom_$count.txt"; saved_arceus=1; fi
-      fi
-      [ "$saved_delta" -eq 0 ] && [ "$saved_arceus" -eq 0 ] && warn "Không lưu được script."
-      rm -f "$stage"; count=$((count+1))
-    fi
+  local i base src arceus_path=$(find_arceus_autoexec)
+  for ((i=1; i<=${SCRIPT_N:-0}; i++)); do
+    src="$SAVE/custom_$i.txt"; [[ -s "$src" ]] || continue
+    local saved=0
+    for base in /storage/emulated/0 /sdcard; do
+      if rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$src' '$base/Delta/Autoexecute/custom_$i.txt' && echo OK" | grep -q OK; then say "Lưu Delta: custom_$i.txt"; saved=1; break; fi
+    done
+    if [[ -n "$arceus_path" ]] && rsu "cp '$src' '$arceus_path/custom_$i.txt' && echo OK" | grep -q OK; then say "Lưu ArceusX: custom_$i.txt"; saved=1; fi
+    (( saved )) || warn "Không lưu được script $i."
   done
 }
 
@@ -212,9 +193,7 @@ inject_cookies_for_delta() {
   local clones=() id ck idx=0 count_ok=0 count_fail=0 pkg
   for id in "${OK_LIST[@]}"; do [[ "${TYPE_MAP[$id]:-}" == "delta" ]] && clones+=("$id"); done
   if (( ${#clones[@]} == 0 )); then return; fi
-  echo; say "=== DÁN COOKIE CHO DELTA (${#clones[@]} clone) ==="
-  if ! read_cookies_interactive; then LOGIN_DELTA_MSG="Login Delta: bỏ qua"; return; fi
-  if (( ${#VALID_COOKIES[@]} == 0 )); then err "Toàn bộ cookie chết. Bỏ qua."; return; fi
+  if (( ${#VALID_COOKIES[@]} == 0 )); then warn "Không có cookie, bỏ qua đăng nhập."; return; fi
   for id in "${clones[@]}"; do
     if (( idx >= ${#VALID_COOKIES[@]} )); then warn "Clone $id: Hết cookie."; count_fail=$((count_fail+1)); continue; fi
     pkg="${PKG_MAP[$id]:-}"; ck="${VALID_COOKIES[$idx]}"; idx=$((idx+1))
@@ -223,6 +202,86 @@ inject_cookies_for_delta() {
     case $rc in 0) echo "OK"; count_ok=$((count_ok+1));; 2) echo "Không thấy DB"; count_fail=$((count_fail+1));; *) echo "Lỗi ghi"; count_fail=$((count_fail+1));; esac
   done
   LOGIN_DELTA_MSG="Login Delta: $count_ok/${#clones[@]} clone"
+}
+
+SAVE="$HOME/setup-clone"
+ANSWERS="$SAVE/traloi.conf"
+COOKIE_FILE="$SAVE/cookies.txt"
+
+auto_yes() {   # apt/pkg tự đồng ý, không dừng lại hỏi
+  export DEBIAN_FRONTEND=noninteractive
+  [[ -d "${PREFIX:-}/etc/apt/apt.conf.d" ]] && printf '%s\n' 'APT::Get::Assume-Yes "true";' 'Dpkg::Options { "--force-confdef"; "--force-confold"; };' > "$PREFIX/etc/apt/apt.conf.d/99auto-yes"
+}
+
+collect_scripts() {
+  local line empty raw
+  SCRIPT_N=0
+  while true; do
+    echo; say "DÁN SCRIPT TÙY CHỈNH (Enter 1 lần bỏ qua, 3 lần lưu):"
+    IFS= read -r line </dev/tty || line=""
+    line=${line//$'\r'/}
+    [[ -z "$line" ]] && break
+    raw="$line"$'\n'; empty=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      line=${line//$'\r'/}
+      if [[ -z "$line" ]]; then empty=$((empty+1)); (( empty >= 3 )) && break; else empty=0; fi
+      raw+="$line"$'\n'
+    done </dev/tty
+    SCRIPT_N=$((SCRIPT_N+1))
+    printf '%s' "$raw" > "$SAVE/custom_$SCRIPT_N.txt"
+  done
+}
+
+ask_cookies() {
+  if read_cookies_interactive; then
+    printf '%s\n' "${VALID_COOKIES[@]}" > "$COOKIE_FILE"
+  else
+    VALID_COOKIES=("$@")                      # giữ lại cookie cũ còn sống
+    : > "$COOKIE_FILE"
+    (( $# )) && printf '%s\n' "$@" > "$COOKIE_FILE"
+  fi
+  chmod 600 "$COOKIE_FILE"
+}
+
+load_cookies() {
+  local ck alive=() total=0
+  while IFS= read -r ck; do
+    [[ -z "$ck" ]] && continue
+    total=$((total+1))
+    check_cookie_alive "$ck" && alive+=("$ck")
+  done < "$COOKIE_FILE"
+  VALID_COOKIES=("${alive[@]}")
+  if (( ${#alive[@]} < total )); then
+    warn "Có $((total - ${#alive[@]})) cookie đã chết, dán lại toàn bộ cookie (Enter để chỉ dùng cái còn sống)."
+    ask_cookies "${alive[@]}"
+  fi
+}
+
+collect_answers() {
+  mkdir -p "$SAVE"
+  VALID_COOKIES=()
+  if [[ -z "${REASK:-}" && -f "$ANSWERS" ]]; then
+    source "$ANSWERS"
+    say "Dùng câu trả lời đã lưu (muốn đổi: bash ~/setup-clone/setup.sh hoi)"
+  else
+    while true; do
+      echo; ask_count "Số lượng Delta? (Enter=bỏ qua): "; DELTA_COUNT=$REPLY_COUNT
+      ask_count "Số lượng ArceusX (QT)? (Enter=bỏ qua): "; ARCEUS_QT_COUNT=$REPLY_COUNT
+      ask_count "Số lượng ArceusX (VNG)? (Enter=bỏ qua): "; ARCEUS_VNG_COUNT=$REPLY_COUNT
+      (( DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT > 0 )) && break
+      warn "Phải chọn ít nhất 1 APK."
+    done
+    echo; printf 'Cài Banana vào Delta AutoExecute? (Nhập "y" để đồng ý, Enter bỏ qua): '; IFS= read -r BANANA </dev/tty || BANANA=""
+    [[ "$BANANA" =~ ^[Yy]$ ]] && BANANA=y || BANANA=n
+    collect_scripts
+    (( DELTA_COUNT > 0 )) && ask_cookies
+    # ghi sau cùng: đang hỏi dở mà thoát thì lần sau hỏi lại từ đầu
+    printf '%s\n' "DELTA_COUNT=$DELTA_COUNT" "ARCEUS_QT_COUNT=$ARCEUS_QT_COUNT" "ARCEUS_VNG_COUNT=$ARCEUS_VNG_COUNT" "BANANA=$BANANA" "SCRIPT_N=$SCRIPT_N" > "$ANSWERS"
+    return
+  fi
+  if (( DELTA_COUNT > 0 )); then
+    if [[ -f "$COOKIE_FILE" ]]; then load_cookies; else ask_cookies; fi
+  fi
 }
 
 init_apps_data() {
@@ -651,6 +710,7 @@ fail_key() {
 getkey_run() {
   find_su || { err "Không có root."; return 1; }
   termux-wake-lock >/dev/null 2>&1 || true
+  auto_yes
   python -c 'import numpy, PIL' >/dev/null 2>&1 || {
     say "Cài thư viện dò ảnh..."; mkdir -p "$WORK"; pkg install -y python python-numpy python-pillow >>"$LOG" 2>&1; }
   python -c 'import numpy, PIL' >/dev/null 2>&1 || { err "Không cài được numpy/pillow, xem $LOG"; return 1; }
@@ -696,15 +756,14 @@ main() {
   SU=""; for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi; done
   if [[ -z "$SU" ]] || ! "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then err "Không có root."; return 1; fi
   say "Đã có root."
+  auto_yes
+  collect_answers
   
   SIZE=$(rsu "wm size" | grep -i physical | grep -oE '[0-9]+x[0-9]+' | head -1); [[ -z "$SIZE" ]] && SIZE=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | head -1)
   if [[ -n "$SIZE" ]]; then W=${SIZE%x*}; H=${SIZE#*x}; SMALL=$(( W < H ? W : H )); DPI=$(( SMALL * 160 / TARGET_SW )); rsu "wm density $DPI" >/dev/null; say "Đã chỉnh DPI $DPI."; fi
   
   setup_termux_packages || return 1
 
-  echo; ask_count "Số lượng Delta? (Enter=bỏ qua): "; DELTA_COUNT=$REPLY_COUNT
-  ask_count "Số lượng ArceusX (QT)? (Enter=bỏ qua): "; ARCEUS_QT_COUNT=$REPLY_COUNT
-  ask_count "Số lượng ArceusX (VNG)? (Enter=bỏ qua): "; ARCEUS_VNG_COUNT=$REPLY_COUNT
   TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
   
   QB_MSG="QuickBubble: chưa cài"; qb="$WORK/QuickBubble.apk"
@@ -754,8 +813,7 @@ main() {
     rm -f "$f"
   done
   
-  echo; printf 'Cài Banana vào Delta AutoExecute? (Nhập "y" để đồng ý, Enter bỏ qua): '; read -r banana_choice </dev/tty
-  DELTA_MSG="Config Banana: bỏ qua"; if [[ "$banana_choice" =~ ^[Yy]$ ]]; then if [[ -n "$BANANA_KEY" ]]; then if make_delta_config; then DELTA_MSG="Config Banana: đã chép"; else DELTA_MSG="Config Banana: lỗi chép"; fi; else DELTA_MSG="Config Banana: thiếu key"; fi; fi
+  DELTA_MSG="Config Banana: bỏ qua"; if [[ "$BANANA" == y ]]; then if [[ -n "$BANANA_KEY" ]]; then if make_delta_config; then DELTA_MSG="Config Banana: đã chép"; else DELTA_MSG="Config Banana: lỗi chép"; fi; else DELTA_MSG="Config Banana: thiếu key"; fi; fi
   
   add_custom_scripts
   
@@ -770,5 +828,6 @@ main() {
 }
 case "${1:-}" in
   getkey) getkey_run ;;
+  hoi)    REASK=1; main ;;
   *)      main "$@" ;;
 esac
