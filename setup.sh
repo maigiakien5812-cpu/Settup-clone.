@@ -8,6 +8,7 @@ WORK="/sdcard/Download/clone_apks"
 LOG="$WORK/setup.log"
 BANANA_KEY="ef4d29d899ff8d487914fd0f"
 CONFIG_NAME="config kaitun banana.txt"
+TOP=64            # cạnh trên của hàng cửa sổ trên (px). Muốn thấp hơn thì tăng, cao hơn thì giảm
 
 # ===== GIAO DIỆN =====
 shopt -s extglob
@@ -106,6 +107,11 @@ summary_card() {
   msg_row "$QB_MSG"; msg_row "$DELTA_MSG"; msg_row "$LOGIN_DELTA_MSG"
   (( ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT > 0 )) && msg_row "Login ArceusX: thủ công"
   [[ -n "${KEY_MSG:-}" ]] && msg_row "$KEY_MSG"
+  local r n=0
+  for r in "${ACC_ROWS[@]}"; do
+    (( ++n > 6 )) && { card_kv "◆" "$C_VIO" "..." "+$(( ${#ACC_ROWS[@]} - 6 )) acc nữa"; break; }
+    card_kv "◆" "$C_VIO" "${r%%|*}" "${r#*|}"
+  done
   if [[ -n "$gm" ]]; then card_kv "▶" "$C_CYN" "Game" "$(game_name "$gm")"; fi
   card_bot
   ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"
@@ -227,9 +233,15 @@ download_one() {
   return 1
 }
 
+declare -gA NAME_OF=()     # cookie -> tên tài khoản Roblox
 check_cookie_alive() {
-  local code=$(curl -s -o /dev/null -w "%{http_code}" -H "Cookie: .ROBLOSECURITY=$1" -H "User-Agent: Mozilla/5.0" --connect-timeout 10 --max-time 15 "https://users.roblox.com/v1/users/authenticated")
-  [[ "$code" == "200" ]]
+  local out code nm
+  out=$(curl -s -w $'\n%{http_code}' -H "Cookie: .ROBLOSECURITY=$1" -H "User-Agent: Mozilla/5.0" --connect-timeout 10 --max-time 15 "https://users.roblox.com/v1/users/authenticated")
+  code=${out##*$'\n'}
+  [[ "$code" == "200" ]] || return 1
+  nm=$(grep -oE '"name" *: *"[^"]*"' <<< "$out" | head -1 | sed -E 's/.*: *"([^"]*)"/\1/')
+  [[ -n "$nm" ]] && NAME_OF["$1"]=$nm
+  return 0
 }
 
 read_cookies_interactive() {
@@ -253,10 +265,18 @@ read_cookies_interactive() {
   done <<< "$raw_input"
   if [ ${#all[@]} -eq 0 ]; then warn "Không có cookie."; return 1; fi
   info "Kiểm tra cookie sống/chết"
+  local ci=0
   for ck in "${all[@]}"; do
-    printf ' %s·%s cookie %s...%s  ' "$GRY" "$RST" "${ck:(-6)}" ""
-    if check_cookie_alive "$ck"; then okm "SỐNG"; VALID_COOKIES+=("$ck"); else badm "CHẾT"; fi
+    printf ' %s·%s cookie %d  ' "$GRY" "$RST" "$((++ci))"
+    if check_cookie_alive "$ck"; then okm "SỐNG${NAME_OF[$ck]:+ · ${NAME_OF[$ck]}}"; VALID_COOKIES+=("$ck"); else badm "CHẾT"; fi
   done
+  local dead=$(( ${#all[@]} - ${#VALID_COOKIES[@]} )) ans=""
+  if (( dead > 0 )); then
+    warn "Có $dead/${#all[@]} cookie chết."
+    prompt "Đổi toàn bộ cookie" "y = dán lại tất cả · Enter = dùng cái còn sống"
+    IFS= read -r ans </dev/tty || ans=""
+    if [[ "$ans" =~ ^[Yy] ]]; then read_cookies_interactive; return; fi
+  fi
   return 0
 }
 
@@ -353,8 +373,14 @@ load_cookies() {
   done < "$COOKIE_FILE"
   VALID_COOKIES=("${alive[@]}")
   if (( ${#alive[@]} < total )); then
-    warn "Có $((total - ${#alive[@]})) cookie đã chết, dán lại toàn bộ cookie (Enter để chỉ dùng cái còn sống)."
-    ask_cookies "${alive[@]}"
+    local ans=""
+    warn "Có $((total - ${#alive[@]}))/$total cookie đã chết."
+    prompt "Đổi toàn bộ cookie" "y = dán lại tất cả · Enter = dùng cái còn sống"
+    IFS= read -r ans </dev/tty || ans=""
+    if [[ "$ans" =~ ^[Yy] ]]; then ask_cookies "${alive[@]}"        # dán mới: thay hết; Enter ngay: giữ cái còn sống
+    else
+      : > "$COOKIE_FILE"; (( ${#alive[@]} )) && printf '%s\n' "${alive[@]}" > "$COOKIE_FILE"; chmod 600 "$COOKIE_FILE"
+    fi
   fi
 }
 
@@ -479,6 +505,80 @@ ensure_english() {
   fi
 }
 
+
+# ===== ĐỔI TÊN CLONE THEO TÊN ACC ROBLOX =====
+TEN_FILE="$SAVE/ten.txt"      # mỗi dòng: package<TAB>tên acc
+ACC_ROWS=()
+
+build_names() {               # clone Delta thứ k <-> cookie sống thứ k (đúng thứ tự lúc ghi cookie)
+  local i=0 ck pkg nm id=0
+  : > "$TEN_FILE"; ACC_ROWS=()
+  [[ -s "$PKG_LIST" ]] || return 1
+  while read -r typ pkg; do
+    id=$((id+1)); [[ "$typ" == delta ]] || continue
+    ck="${VALID_COOKIES[$i]:-}"; i=$((i+1)); [[ -n "$ck" ]] || continue
+    nm="${NAME_OF["$ck"]:-}"; [[ -n "$nm" ]] || continue
+    printf '%s\t%s\n' "$pkg" "$nm" >> "$TEN_FILE"; ACC_ROWS+=("Clone $id|$nm")
+  done < "$PKG_LIST"
+  [[ -s "$TEN_FILE" ]]
+}
+
+# ghi tên vào bộ nhớ icon của launcher (app_icons.db), rồi khởi động lại launcher
+apply_labels() {
+  local dbs=() db lp tmp="$WORK/icons.db" res uid gid n=0
+  mapfile -t dbs < <(rsu "find /data/user/0 -maxdepth 4 -name app_icons.db 2>/dev/null" | tr -d '\r' | grep '^/data/')
+  if (( ${#dbs[@]} == 0 )); then warn "Launcher không dùng app_icons.db nên chưa đổi được tên (xem tên acc ở bảng tổng kết)."; return 1; fi
+  for db in "${dbs[@]}"; do
+    lp=${db#/data/user/0/}; lp=${lp%%/*}
+    rsu "am force-stop '$lp'" >/dev/null; sleep 4        # để launcher nạp lại icon theo ngôn ngữ mới trước đã
+    rsu "am force-stop '$lp'" >/dev/null; sleep 1
+    rm -f "$tmp"; rsu "cp '$db' '$tmp' && chown $(id -u):$(id -g) '$tmp' && chmod 600 '$tmp'" >>"$LOG"
+    res=$(python -c "
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1]); cur = con.cursor(); n = 0
+try:
+    cols = [r[1] for r in cur.execute('PRAGMA table_info(icons)')]
+    if 'label' not in cols or 'componentName' not in cols: print(0); sys.exit(0)
+    for line in open(sys.argv[2], encoding='utf-8'):
+        if '\t' not in line: continue
+        pkg, name = line.rstrip('\n').split('\t', 1)
+        cur.execute('UPDATE icons SET label = ? WHERE componentName LIKE ?', (name, pkg + '/%')); n += cur.rowcount
+    con.commit()
+except Exception:
+    n = 0
+print(n); con.close()
+" "$tmp" "$TEN_FILE" </dev/null 2>>"$LOG")
+    res=${res//[^0-9]/}; : "${res:=0}"
+    if (( res > 0 )); then
+      uid=$(rsu "stat -c %u '/data/user/0/$lp'" | grep -oE '[0-9]+' | head -1); gid=$(rsu "stat -c %g '/data/user/0/$lp'" | grep -oE '[0-9]+' | head -1)
+      [[ -z "$uid" ]] && uid=10000; [[ -z "$gid" ]] && gid=$uid
+      rsu "rm -f '$db-wal' '$db-shm' '$db-journal'; cp '$tmp' '$db' && chown $uid:$gid '$db' && chmod 600 '$db'; restorecon '$db'" >>"$LOG"
+      rsu "am force-stop '$lp'" >/dev/null
+      n=$((n + res))
+    fi
+    rm -f "$tmp"
+  done
+  (( n > 0 )) || { warn "Chưa thấy icon clone trong launcher, không đổi được tên."; return 1; }
+  say "Đã đổi tên trên màn hình chính theo tên acc ($n)"
+}
+
+rename_labels() {
+  info "Đổi tên clone theo acc Roblox..."
+  if ! build_names; then warn "Chưa có tên acc (cookie chưa kiểm tra được), bỏ qua đổi tên."; return 1; fi
+  apply_labels
+}
+
+# bash setup.sh ten : kiểm tra cookie đã lưu, lấy tên acc rồi đổi tên các clone
+rename_from_file() {
+  local ck; VALID_COOKIES=()
+  [[ -s "$COOKIE_FILE" && -s "$PKG_LIST" ]] || { warn "Chưa có cookie hoặc danh sách clone, chạy full một lần trước."; return 1; }
+  while IFS= read -r ck; do
+    [[ -z "$ck" ]] && continue
+    check_cookie_alive "$ck" && VALID_COOKIES+=("$ck")
+  done < "$COOKIE_FILE"
+  rename_labels
+}
+
 # ===== LẤY KEY DELTA (tự dò nút bằng ảnh) =====
 PLACE_ID="189707"
 KDIR="$HOME/setup-clone/getkey"
@@ -497,7 +597,7 @@ write_assets() {
   mkdir -p "$KDIR" "$WORK"
   python -c 'import numpy, PIL' >/dev/null 2>&1 || { auto_yes; pkg install -y python python-numpy python-pillow >>"$LOG" 2>&1; }
   cat > "$KDIR/find.py" <<'PYEOF'
-import sys, os, json
+import sys, os, json, io, time, zlib, struct, subprocess
 import numpy as np
 from PIL import Image
 
@@ -505,9 +605,11 @@ TH = {'keybox': 0.62, 'gotit': 0.85}          # ngưỡng riêng, mặc định 
 WIN = {'receive', 'cont', 'keybox', 'noshow', 'oldapp'}   # nút nằm trong cửa sổ game, cùng một cỡ
 WIDE = (1.0, 1.1, 0.91, 1.2, 0.83, 1.045, 0.955)
 KEY_FROM_CONT = (-39, -78)                    # ô key lệch nút Continue (tính theo ảnh mẫu cao 1080)
+RAW_OK = [True]
 
-def ok_button(shot, x, y):
-    band = np.asarray(Image.open(shot).convert('L'))[max(y - 8, 0):y + 8]
+
+def ok_button(gray, x, y):
+    band = gray[max(y - 8, 0):y + 8]
     last = x
     for c in range(x, band.shape[1]):
         if band[:, c].max() < 200:        # ra khỏi khung trắng
@@ -516,90 +618,186 @@ def ok_button(shot, x, y):
             last = c
     return last - 6
 
-def main(shot, names, tdir):
-    im = Image.open(shot).convert('L')
-    w, h = im.size
-    k = 2 if max(w, h) > 1400 else 1
-    I = np.asarray(im.resize((w // k, h // k), Image.LANCZOS) if k > 1 else im, np.float64)
-    H, W = I.shape
-    size = (H + 96, W + 320)
-    FI = np.fft.rfft2(I, size)
-    S = np.pad(I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
-    S2 = np.pad(I * I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
-    box = lambda A, th, tw: A[th:, tw:] - A[:-th, tw:] - A[th:, :-tw] + A[:-th, :-tw]
-    base = min(w, h) / 1080                   # ảnh mẫu cắt từ màn cao 1080
-    cache_f = os.path.join(tdir, 'scales.json')
+
+def raw_to_gray(raw):
+    """screencap không -p: 12 hoặc 16 byte đầu + RGBA. Đổi sang xám đúng công thức của PIL."""
     try:
-        cache = json.load(open(cache_f))
+        w, h, _ = struct.unpack('<III', raw[:12])
+        n = w * h * 4
+        hdr = len(raw) - n
+        if 0 < w < 10000 and 0 < h < 10000 and hdr in (12, 16):
+            a = np.frombuffer(raw, np.uint8, n, hdr).reshape(h, w, 4).astype(np.uint32)
+            g = (a[..., 0] * 19595 + a[..., 1] * 38470 + a[..., 2] * 7471 + 0x8000) >> 16
+            return Image.fromarray(g.astype(np.uint8), 'L')
     except Exception:
-        cache = {}
-    old = dict(cache)
-    tpl = {}
+        pass
+    return None
 
-    def match(name, s):
-        if name not in tpl:
-            tpl[name] = Image.open(os.path.join(tdir, name + '.png')).convert('L')
-        t = tpl[name]
-        tw, th = round(t.width * base * s / k), round(t.height * base * s / k)
-        if tw < 6 or th < 6 or tw >= W or th >= H:
+
+def grab():
+    """Chụp màn hình thẳng qua pipe (không mã hóa PNG, không ghi file) => nhanh hơn nhiều."""
+    su = os.environ.get('SU') or 'su'
+    for kind in (('raw', 'png') if RAW_OK[0] else ('png',)):
+        cmd = 'screencap' if kind == 'raw' else 'screencap -p'
+        try:
+            out = subprocess.run([su, '-c', cmd], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, timeout=25).stdout
+        except Exception:
+            continue
+        if kind == 'raw':
+            im = raw_to_gray(out)
+            if im is None:
+                RAW_OK[0] = False
+        else:
+            try:
+                im = Image.open(io.BytesIO(out)).convert('L')
+            except Exception:
+                im = None
+        if im is not None:
+            return im, zlib.crc32(out)
+    return None, 0
+
+
+class Matcher:
+    def __init__(s, tdir):
+        s.tdir = tdir
+        s.cf = os.path.join(tdir, 'scales.json')
+        try:
+            s.cache = json.load(open(s.cf))
+        except Exception:
+            s.cache = {}
+        s.old = dict(s.cache)
+        s.tpl = {}
+        s.tf = {}
+
+    def prep(s, im):
+        s.im = im
+        s.w, s.h = im.size
+        s.k = 2 if max(s.w, s.h) > 1400 else 1
+        k = s.k
+        I = np.asarray(im.resize((s.w // k, s.h // k), Image.LANCZOS) if k > 1 else im, np.float64)
+        s.H, s.W = I.shape
+        s.size = (s.H + 96, s.W + 320)
+        s.FI = np.fft.rfft2(I, s.size)
+        s.S = np.pad(I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+        s.S2 = np.pad(I * I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
+        s.base = min(s.w, s.h) / 1080         # ảnh mẫu cắt từ màn cao 1080
+
+    @staticmethod
+    def box(A, th, tw):
+        return A[th:, tw:] - A[:-th, tw:] - A[th:, :-tw] + A[:-th, :-tw]
+
+    def match(s, name, sc):
+        if name not in s.tpl:
+            s.tpl[name] = Image.open(os.path.join(s.tdir, name + '.png')).convert('L')
+        t = s.tpl[name]
+        tw, th = round(t.width * s.base * sc / s.k), round(t.height * s.base * sc / s.k)
+        if tw < 6 or th < 6 or tw >= s.W or th >= s.H:
             return 0, 0, 0
-        T = np.asarray(t.resize((tw, th), Image.LANCZOS), np.float64)
-        T -= T.mean()
-        num = np.fft.irfft2(FI * np.conj(np.fft.rfft2(T, size)), size)[:H - th + 1, :W - tw + 1]
-        var = box(S2, th, tw) - box(S, th, tw) ** 2 / (tw * th)
+        key = (name, tw, th, s.size)
+        if key not in s.tf:                   # ảnh mẫu + FFT của nó chỉ tính một lần
+            T = np.asarray(t.resize((tw, th), Image.LANCZOS), np.float64)
+            T = T - T.mean()
+            s.tf[key] = (np.conj(np.fft.rfft2(T, s.size)), float((T * T).sum()))
+        FT, tt = s.tf[key]
+        H, W = s.H, s.W
+        num = np.fft.irfft2(s.FI * FT, s.size)[:H - th + 1, :W - tw + 1]
+        var = s.box(s.S2, th, tw) - s.box(s.S, th, tw) ** 2 / (tw * th)
         ok = var > tw * th * 25
-        score = np.where(ok, num / np.sqrt(np.where(ok, var, 1) * (T * T).sum()), 0)
+        score = np.where(ok, num / np.sqrt(np.where(ok, var, 1) * tt), 0)
         y, x = np.unravel_index(score.argmax(), score.shape)
-        return float(score[y, x]), (x + tw / 2) * k, (y + th / 2) * k
+        return float(score[y, x]), (x + tw / 2) * s.k, (y + th / 2) * s.k
 
-    def best(name, scales):
+    def best(s, name, scales):
         top = (0, 0, 0, 1.0)
-        for s in scales:
-            sc, x, y = match(name, s)
-            if sc > top[0]:
-                top = (sc, x, y, s)
-            if sc >= 0.85:
+        for sc in scales:
+            r = s.match(name, sc)
+            if r[0] > top[0]:
+                top = (r[0], r[1], r[2], sc)
+            if r[0] >= 0.85:
                 break
         return top
 
-    def hit(name, x, y, sc, s):
+    def hit(s, name, x, y, sc, scale):
         x, y = int(x), int(y)
         if name == 'oldapp':                  # thấy CHECK FOR UPDATE thì bấm chữ OK cùng hàng
-            x = ok_button(shot, x, y)
+            x = ok_button(np.asarray(s.im), x, y)
         for n in (WIN if name in WIN or name == 'keybox' else {name}):
-            cache[n] = round(s, 3)
-        if cache != old:
+            s.cache[n] = round(scale, 3)
+        if s.cache != s.old:
             try:
-                json.dump(cache, open(cache_f, 'w'))
+                json.dump(s.cache, open(s.cf, 'w'))
+                s.old = dict(s.cache)
             except Exception:
                 pass
-        print(name, x, y, round(sc, 3))
-        sys.exit(0)
+        return name, x, y, round(sc, 3)
 
-    seen = []
-    for stage in (0, 1):
-        for name in names:
-            c = cache.get(name, 1.0)
-            scales = [c] if stage == 0 else [s for s in WIDE if abs(s - c) > 0.02]
-            top = best(name, scales)
-            if top[0] >= TH.get(name, 0.75):
-                hit(name, top[1], top[2], top[0], top[3])
-            seen.append('%s=%.2f' % (name, top[0]))
-        if stage == 0 and 'keybox' in names:  # ô key nhạt màu: suy ra từ nút Continue (rõ hơn)
-            c = cache.get('cont', 1.0)
-            top = best('cont', [c])
+    def key_from_cont(s, top):
+        f = s.base * top[3]
+        return s.hit('keybox', top[1] + KEY_FROM_CONT[0] * f, top[2] + KEY_FROM_CONT[1] * f, top[0], top[3])
+
+    def run(s, names, full=True):
+        seen = []
+        for stage in ((0, 1) if full else (0,)):
+            for name in names:
+                c = s.cache.get(name, 1.0)
+                scales = [c] if stage == 0 else [x for x in WIDE if abs(x - c) > 0.02]
+                top = s.best(name, scales)
+                if top[0] >= TH.get(name, 0.75):
+                    return s.hit(name, top[1], top[2], top[0], top[3]), seen
+                seen.append('%s=%.2f' % (name, top[0]))
+            if stage == 0 and 'keybox' in names:  # ô key nhạt màu: suy ra từ nút Continue (rõ hơn)
+                top = s.best('cont', [s.cache.get('cont', 1.0)])
+                if top[0] >= 0.75:
+                    return s.key_from_cont(top), seen
+        if full and 'keybox' in names:
+            top = s.best('cont', [s.cache.get('cont', 1.0)] + list(WIDE))
             if top[0] >= 0.75:
-                f = base * top[3]
-                hit('keybox', top[1] + KEY_FROM_CONT[0] * f, top[2] + KEY_FROM_CONT[1] * f, top[0], top[3])
-    if 'keybox' in names:
-        top = best('cont', [cache.get('cont', 1.0)] + list(WIDE))
-        if top[0] >= 0.75:
-            f = base * top[3]
-            hit('keybox', top[1] + KEY_FROM_CONT[0] * f, top[2] + KEY_FROM_CONT[1] * f, top[0], top[3])
-    sys.stderr.write('%dx%d khong thay: %s\n' % (w, h, ' '.join(seen)))
-    sys.exit(1)
+                return s.key_from_cont(top), seen
+        return None, seen
 
-main(sys.argv[1], sys.argv[2:], os.path.dirname(os.path.abspath(sys.argv[0])))
+
+def say(r):
+    print(r[0], r[1], r[2], r[3])
+
+
+def main(argv, tdir):
+    m = Matcher(tdir)
+    if argv[0] == '--watch':                  # đứng chờ trong 1 tiến trình: không khởi động lại python mỗi lần
+        end = time.monotonic() + float(argv[1])
+        names = argv[2:]
+        n, last, was_full = 0, None, False
+        while time.monotonic() < end:
+            im, crc = grab()
+            if im is None:
+                time.sleep(0.5)
+                continue
+            if crc == last and was_full:      # khung hình y hệt lần trước: khỏi dò lại
+                time.sleep(0.2)
+                continue
+            full = (n % 3 == 0) or crc == last    # quét rộng các cỡ chỉ 3 khung một lần cho đỡ nặng
+            last, was_full, n = crc, full, n + 1
+            m.prep(im)
+            r, _ = m.run(names, full)
+            if r:
+                say(r)
+                return 0
+        return 1
+    src, names = argv[0], argv[1:]
+    im, _ = grab() if src == '-' else (Image.open(src).convert('L'), 0)
+    if im is None:
+        sys.stderr.write('khong chup duoc man hinh\n')
+        return 1
+    m.prep(im)
+    r, seen = m.run(names, True)
+    if r:
+        say(r)
+        return 0
+    sys.stderr.write('%dx%d khong thay: %s\n' % (m.w, m.h, ' '.join(seen)))
+    return 1
+
+
+sys.exit(main(sys.argv[1:], os.path.dirname(os.path.abspath(sys.argv[0]))))
 PYEOF
   base64 -d > "$KDIR/receive.png" <<'B64'
 iVBORw0KGgoAAAANSUhEUgAAAKIAAAAkCAAAAAAvcL4CAAABCGlDQ1BJQ0MgUHJvZmlsZQAAeJx9
@@ -968,29 +1166,28 @@ bxVRYQK+nt4ieP6f6X+Fwjvrb4QyFgAAAABJRU5ErkJggg==
 B64
 }
 
-find_btn() { rsu "screencap -p '$SHOT'" >/dev/null; python "$KDIR/find.py" "$SHOT" "$@" 2>>"$LOG"; }
+find_btn() { SU="$SU" python "$KDIR/find.py" - "$@" 2>>"$LOG"; }
+watch_btn() { local t=$1; shift; SU="$SU" python "$KDIR/find.py" --watch "$t" "$@" 2>>"$LOG"; }
 
 tap_btn() { local x y; read -r _ x y _ <<< "$1"; rsu "input tap $x $y" >/dev/null; }
 
 # chờ nút hiện ra rồi bấm: wait_tap <số giây> <tên nút>
 wait_tap() {
-  local end=$((SECONDS + $1)) r
-  while (( SECONDS < end )); do
-    if r=$(find_btn oldapp noshow gotit "$2"); then
-      tap_btn "$r"
-      [[ "$r" == "$2 "* ]] && return 0
-      say "Đã tắt bảng thông báo."
-    fi
-    sleep 1
+  local end=$((SECONDS + $1)) r left
+  while (( (left = end - SECONDS) > 0 )); do
+    r=$(watch_btn "$left" oldapp noshow gotit "$2") || return 1
+    tap_btn "$r"
+    [[ "$r" == "$2 "* ]] && return 0
+    say "Đã tắt bảng thông báo."; sleep 1
   done
   return 1
 }
 
 dismiss_dialogs() {          # tắt các bảng thông báo trong <số giây>
-  local end=$((SECONDS + $1)) r
-  while (( SECONDS < end )); do
-    r=$(find_btn oldapp noshow gotit) && tap_btn "$r"
-    sleep 2
+  local end=$((SECONDS + $1)) r left
+  while (( (left = end - SECONDS) > 0 )); do
+    r=$(watch_btn "$left" oldapp noshow gotit) || return 0
+    tap_btn "$r"; sleep 1
   done
 }
 
@@ -1045,7 +1242,7 @@ join_all() {
   [[ -s "$PKG_LIST" ]] || { warn "Chưa có danh sách clone, chạy full một lần trước."; return 1; }
   step "Vào game · xếp 4 góc"
   quiet_system
-  local pkgs=() p i=0 l t r b top=24 midx midy
+  local pkgs=() p i=0 l t r b top=$TOP midx midy
   mapfile -t pkgs < <(awk '{print $2}' "$PKG_LIST")
   screen_size; midx=$((SW/2)); midy=$(( top + (SH-top)/2 ))
   for p in "${pkgs[@]}"; do rsu "am force-stop '$p'" >/dev/null; done
@@ -1257,6 +1454,7 @@ main() {
   mkdir -p "$(dirname "$PKG_LIST")"; : > "$PKG_LIST"
   for id in "${OK_LIST[@]}"; do echo "${TYPE_MAP[$id]} ${PKG_MAP[$id]}" >> "$PKG_LIST"; done
   KEY_MSG=''
+  if grep -q '^delta ' "$PKG_LIST" && (( ${#VALID_COOKIES[@]} )); then rename_labels || true; fi
   if grep -q '^delta ' "$PKG_LIST"; then
     getkey_run || warn "Chưa lấy được key."
     [[ -n "$KEY_MSG" ]] || KEY_MSG="Key Delta: chưa lấy được"
@@ -1268,6 +1466,7 @@ case "${1:-}" in
   getkey) mini "lấy key Delta"; getkey_run ;;
   hoi)    REASK=1; main ;;
   english) mini "đổi ngôn ngữ"; SU=""; find_su && ensure_english ;;
+  ten)     mini "đổi tên clone theo acc"; find_su && rename_from_file ;;
   game)   mini "chọn game"; set_game "${2:-}" && find_su && write_assets && join_all ;;
   *)      main "$@" ;;
 esac
