@@ -9,11 +9,108 @@ LOG="$WORK/setup.log"
 BANANA_KEY="ef4d29d899ff8d487914fd0f"
 CONFIG_NAME="config kaitun banana.txt"
 
-GRN='\033[1;32m'; YLW='\033[1;33m'; RED='\033[1;31m'; RST='\033[0m'
+# ===== GIAO DIỆN =====
+shopt -s extglob
+UI_W=$(tput cols 2>/dev/null); [[ "$UI_W" =~ ^[0-9]+$ ]] || UI_W=48
+(( UI_W > 60 )) && UI_W=60; (( UI_W < 34 )) && UI_W=34
+RST=$'\033[0m'; BOLD=$'\033[1m'; CL=$'\r\033[K'
+C_VIO=$'\033[38;2;167;139;250m'; C_BLU=$'\033[38;2;96;165;250m'; C_CYN=$'\033[38;2;34;211;238m'
+GRN=$'\033[38;2;52;211;153m'; YLW=$'\033[38;2;251;191;36m'; RED=$'\033[38;2;251;113;133m'
+GRY=$'\033[38;2;148;163;184m'; WHT=$'\033[38;2;226;232;240m'
+[[ -t 1 ]] || CL=''
 fix_tty() { { stty sane </dev/tty; } 2>/dev/null; }
-say()  { fix_tty; printf "%b[+]%b %s\n" "$GRN" "$RST" "$*"; }
-warn() { printf "%b[!]%b %s\n" "$YLW" "$RST" "$*"; }
-err()  { printf "%b[x]%b %s\n" "$RED" "$RST" "$*"; }
+say()  { fix_tty; printf '%s %s✓%s %s\n' "$CL" "$GRN" "$RST" "$*"; }
+warn() { printf '%s %s!%s %s%s%s\n' "$CL" "$YLW" "$RST" "$YLW" "$*" "$RST"; }
+err()  { printf '%s %s✗%s %s%s%s\n' "$CL" "$RED" "$RST" "$RED" "$*" "$RST"; }
+info() { printf '%s %s›%s %s%s%s\n' "$CL" "$C_CYN" "$RST" "$GRY" "$*" "$RST"; }
+okm()  { printf '%s%s%s\n' "$GRN" "${1:-OK}" "$RST"; }
+badm() { printf '%s%s%s\n' "$RED" "$1" "$RST"; }
+prompt() { printf '%s %s❯%s %s%s%s%s: ' "$CL" "$C_CYN" "$RST" "$BOLD" "$1" "$RST" "${2:+ ${GRY}($2)$RST}"; }
+rpt() { local s; (( $2 > 0 )) || return 0; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }
+SPIN_F=(◐ ◓ ◑ ◒); SPIN_I=0
+spin()   { SPIN_I=$(( (SPIN_I + 1) % 4 )); printf '%s %s%s%s %s%s%s' "$CL" "$C_CYN" "${SPIN_F[$SPIN_I]}" "$RST" "$GRY" "$*" "$RST"; }
+unspin() { printf '%s' "$CL"; }
+
+grad() {   # grad "chữ" r1 g1 b1 r2 g2 b2  (chữ chuyển màu từ trái sang phải)
+  local t="$1" n=${#1} i d=$(( ${#1} > 1 ? ${#1} - 1 : 1 ))
+  for ((i=0; i<n; i++)); do
+    printf '\033[38;2;%d;%d;%dm%s' $(( $2 + ($5 - $2) * i / d )) $(( $3 + ($6 - $3) * i / d )) $(( $4 + ($7 - $4) * i / d )) "${t:i:1}"
+  done
+  printf '%s' "$RST"
+}
+
+card_top() {
+  if [[ -z "$1" ]]; then printf '%s╭%s╮%s\n' "$C_BLU" "$(rpt ─ $((UI_W - 2)))" "$RST"; return; fi
+  local t=" $1 "
+  printf '%s╭─%s%s%s%s%s%s╮%s\n' "$C_BLU" "$BOLD$WHT" "$t" "$RST" "$C_BLU" "" "$(rpt ─ $((UI_W - 3 - ${#t})))" "$RST"
+}
+card_row() {
+  local p=${1//$'\033'\[*([0-9;])m/} pad
+  pad=$(( UI_W - 4 - ${#p} )); (( pad < 0 )) && pad=0
+  printf '%s│%s %s%*s %s│%s\n' "$C_BLU" "$RST" "$1" "$pad" '' "$C_BLU" "$RST"
+}
+card_kv() {   # card_kv "icon" "màu" "nhãn" "giá trị"
+  local gap=$(( UI_W - 4 - 2 - ${#3} - ${#4} )); (( gap < 1 )) && gap=1
+  card_row "$2$1$RST $3$(printf '%*s' "$gap" '')$BOLD$2$4$RST"
+}
+card_bot() { printf '%s╰%s╯%s\n' "$C_BLU" "$(rpt ─ $((UI_W - 2)))" "$RST"; }
+
+banner() {
+  local a1='█▀▀ █   █▀█ █▄ █ █▀▀' a2='█▄▄ █▄▄ █▄█ █ ▀█ ██▄' b1='█▀▀ █▀▀ ▀█▀ █ █ █▀█' b2='▄▄█ ██▄  █  █▄█ █▀▀'
+  echo; card_top ""; card_row ""
+  if (( UI_W - 4 >= 42 )); then
+    card_center "$(grad "$a1   $b1" 167 139 250 34 211 238)"
+    card_center "$(grad "$a2   $b2" 167 139 250 34 211 238)"
+  else
+    card_center "$(grad "$a1" 167 139 250 96 165 250)"; card_center "$(grad "$a2" 167 139 250 96 165 250)"
+    card_center "$(grad "$b1" 96 165 250 34 211 238)"; card_center "$(grad "$b2" 96 165 250 34 211 238)"
+  fi
+  card_row ""
+  card_center "${GRY}Roblox · Delta · ArceusX${RST}"
+  card_center "${GRY}Tự lấy key · Xếp 4 góc${RST}"
+  card_bot
+}
+
+STEP_N=0; STEP_T=1
+step() {   # step "Tiêu đề": tiêu đề + thanh tiến trình các bước
+  STEP_N=$((STEP_N + 1))
+  (( STEP_N > STEP_T )) && STEP_T=$STEP_N
+  local w=$((UI_W - 2)) f c="$STEP_N/$STEP_T" t="$1" gap
+  f=$(( w * STEP_N / STEP_T )); gap=$(( UI_W - 4 - ${#t} - ${#c} )); (( gap < 1 )) && gap=1
+  printf '\n %s▌%s %s%s%s%*s%s%s%s\n' "$C_VIO" "$RST" "$BOLD$WHT" "$t" "$RST" "$gap" '' "$C_CYN" "$c" "$RST"
+  printf ' %s%s%s%s%s\n' "$C_VIO" "$(rpt ━ $f)" "$GRY" "$(rpt ─ $((w - f)))" "$RST"
+}
+
+card_center() {
+  local p=${1//$'\033'\[*([0-9;])m/} inner=$(( UI_W - 4 )) l
+  l=$(( (inner - ${#p}) / 2 )); (( l < 0 )) && l=0
+  card_row "$(printf '%*s' "$l" '')$1"
+}
+mini() { printf '\n %s %s%s\n' "$(grad "◆ CLONE SETUP" 167 139 250 34 211 238)" "$GRY" "$1$RST"; }
+chip() { printf '\033[48;2;167;139;250m\033[38;2;15;23;42m\033[1m %s %s' "$1" "$RST"; }
+
+msg_row() {   # "Nhãn: giá trị" -> một dòng trong thẻ, màu theo trạng thái
+  local lab=${1%%: *} val=${1#*: } c=$GRN ic='●'
+  case "$val" in *lỗi*|*thiếu*|*chưa\ lấy*) c=$RED; ic='✗';; *bỏ\ qua*|*chưa*|*thủ\ công*) c=$YLW; ic='○';; esac
+  card_kv "$ic" "$c" "$lab" "$val"
+}
+game_name() {
+  local g; for g in "${GAMES[@]}"; do [[ "${g#*|}" == "$1" ]] && { printf '%s' "${g%|*}"; return; }; done
+  printf '%s' "$1"
+}
+summary_card() {
+  local ok=${#OK_LIST[@]} c=$GRN gm="${GAME_ID:-}"
+  (( ok < TOTAL )) && c=$YLW; (( ok == 0 )) && c=$RED
+  echo; card_top "HOÀN TẤT"
+  card_kv "●" "$c" "Clone cài thành công" "$ok/$TOTAL"
+  msg_row "$QB_MSG"; msg_row "$DELTA_MSG"; msg_row "$LOGIN_DELTA_MSG"
+  (( ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT > 0 )) && msg_row "Login ArceusX: thủ công"
+  [[ -n "${KEY_MSG:-}" ]] && msg_row "$KEY_MSG"
+  if [[ -n "$gm" ]]; then card_kv "▶" "$C_CYN" "Game" "$(game_name "$gm")"; fi
+  card_bot
+  ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"
+  printf ' %sLog: %s%s\n\n' "$GRY" "$LOG" "$RST"
+}
 rsu() { "$SU" -c "$1" </dev/null 2>&1; }
 cleanup() { termux-wake-unlock >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
@@ -39,18 +136,20 @@ install_apk() {
   rsu "rm -f '/data/local/tmp/tmp_$label.apk'"
   if grep -q 'Success' <<< "$out"; then return 0; fi
   
-  printf "\n%b[Lỗi cài đặt]: %s%b\n" "$RED" "$out" "$RST"
+  printf '\n %s✗%s Lỗi cài đặt: %s\n' "$RED" "$RST" "$out"
   return 1
 }
 
 setup_termux_packages() {
-  say "Đang kiểm tra thư viện..."
+  info "Đang kiểm tra thư viện..."
   local missing=() p
   for p in curl wget git python nano tsu aapt aria2 unzip; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
   if ((${#missing[@]})); then
     export DEBIAN_FRONTEND=noninteractive
+    info "Cài thêm: ${missing[*]} (chờ chút)"
     pkg install -y "${missing[@]}" >>"$LOG" 2>&1
   fi
+  say "Thư viện đã sẵn sàng"
 }
 
 make_delta_config() {
@@ -100,7 +199,7 @@ add_custom_scripts() {
 ask_count() {
   local prompt="$1" value
   while true; do
-    printf '%s' "$prompt"; IFS= read -r value </dev/tty || value=""
+    prompt "$prompt" "Enter = bỏ qua"; IFS= read -r value </dev/tty || value=""
     if [[ -z "$value" ]]; then REPLY_COUNT=0; return; fi
     if [[ "$value" =~ ^[0-9]+$ ]] && (( value <= 30 )); then REPLY_COUNT=$((10#$value)); return; fi
     warn "Nhập 0-30."
@@ -136,7 +235,7 @@ check_cookie_alive() {
 read_cookies_interactive() {
   local line c empty_count=0 raw_input=""
   local all=(); VALID_COOKIES=()
-  echo; say "DÁN COOKIE (Enter 1 lần bỏ qua, 3 lần chạy):"
+  echo; info "Cookie: dán vào (Enter 1 lần bỏ qua, 3 lần chạy)"; prompt "Dán cookie"
   IFS= read -r line </dev/tty || line=""
   line=$(printf '%s' "$line" | tr -d '\r')
   if [ -z "$line" ]; then return 1; fi
@@ -153,10 +252,10 @@ read_cookies_interactive() {
     if [ "${#c}" -ge 100 ]; then all+=("$c"); say "Đã nhận cookie ${#all[@]}"; fi
   done <<< "$raw_input"
   if [ ${#all[@]} -eq 0 ]; then warn "Không có cookie."; return 1; fi
-  say "=== CHECK SỐNG/CHẾT ==="
+  info "Kiểm tra cookie sống/chết"
   for ck in "${all[@]}"; do
-    printf "Check ... "
-    if check_cookie_alive "$ck"; then echo "SỐNG"; VALID_COOKIES+=("$ck"); else echo "CHẾT"; fi
+    printf ' %s·%s cookie %s...%s  ' "$GRY" "$RST" "${ck:(-6)}" ""
+    if check_cookie_alive "$ck"; then okm "SỐNG"; VALID_COOKIES+=("$ck"); else badm "CHẾT"; fi
   done
   return 0
 }
@@ -199,9 +298,9 @@ inject_cookies_for_delta() {
   for id in "${clones[@]}"; do
     if (( idx >= ${#VALID_COOKIES[@]} )); then warn "Clone $id: Hết cookie."; count_fail=$((count_fail+1)); continue; fi
     pkg="${PKG_MAP[$id]:-}"; ck="${VALID_COOKIES[$idx]}"; idx=$((idx+1))
-    printf '[Clone %s - Delta] Ghi cookie... ' "$id"
+    printf ' %s›%s Clone %s · ghi cookie  ' "$C_CYN" "$RST" "$id"
     inject_cookie_db "$pkg" "$ck" "$id"; rc=$?
-    case $rc in 0) echo "OK"; count_ok=$((count_ok+1));; 2) echo "Không thấy DB"; count_fail=$((count_fail+1));; *) echo "Lỗi ghi"; count_fail=$((count_fail+1));; esac
+    case $rc in 0) okm; count_ok=$((count_ok+1));; 2) badm "không thấy DB"; count_fail=$((count_fail+1));; *) badm "lỗi ghi"; count_fail=$((count_fail+1));; esac
   done
   LOGIN_DELTA_MSG="Login Delta: $count_ok/${#clones[@]} clone"
 }
@@ -219,7 +318,7 @@ collect_scripts() {
   local line empty raw
   SCRIPT_N=0
   while true; do
-    echo; say "DÁN SCRIPT TÙY CHỈNH (Enter 1 lần bỏ qua, 3 lần lưu):"
+    echo; info "Script tùy chỉnh: dán vào (Enter 1 lần bỏ qua, 3 lần lưu)"; prompt "Dán script"
     IFS= read -r line </dev/tty || line=""
     line=${line//$'\r'/}
     [[ -z "$line" ]] && break
@@ -259,25 +358,43 @@ load_cookies() {
   fi
 }
 
+# danh sách game: thêm game mới thì thêm 1 dòng "Tên|ID"
+GAMES=(
+  "Blox Fruits|2753915549"
+  "Grow a Garden|126884695634066"
+  "99 Nights in the Forest|79546208627805"
+  "Steal a Brainrot|109983668079237"
+  "Fisch|16732694052"
+  "Pet Simulator 99|8737899170"
+)
+
 ask_game() {
-  local v
+  local v i
+  echo; card_top "CHỌN GAME · vào sau khi nhập key"
+  for i in "${!GAMES[@]}"; do card_row "$(chip $((i+1))) ${WHT}${GAMES[$i]%|*}${RST}"; done
+  card_row "${GRY}Enter = tự nhập ID hoặc dán link game${RST}"
+  card_bot
   while true; do
-    printf 'ID game cho tất cả tab vào sau khi nhập key (Enter=bỏ qua): '; IFS= read -r v </dev/tty || v=""
-    v=${v//$'\r'/}
+    prompt "Chọn số"; IFS= read -r v </dev/tty || v=""
+    v=${v//[$'\r ']/}
+    if [[ -z "$v" ]]; then
+      prompt "Nhập ID hoặc link game" "Enter = không vào game"; IFS= read -r v </dev/tty || v=""
+      v=${v//[$'\r ']/}
+      [[ -z "$v" ]] && { GAME_ID=""; return; }
+    elif [[ "$v" =~ ^[0-9]{1,2}$ ]]; then
+      (( 10#$v >= 1 && 10#$v <= ${#GAMES[@]} )) && { GAME_ID=${GAMES[$((10#$v - 1))]#*|}; say "Đã chọn: ${GAMES[$((10#$v - 1))]%|*}"; return; }
+    fi
     [[ "$v" =~ games/([0-9]+) ]] && v=${BASH_REMATCH[1]}     # dán cả link cũng được
-    [[ -z "$v" || "$v" =~ ^[0-9]+$ ]] && break
-    warn "Chỉ nhập số ID hoặc link game."
+    [[ "$v" =~ ^[0-9]{4,}$ ]] && { GAME_ID=$v; return; }
+    warn "Chọn số 1-${#GAMES[@]}, hoặc Enter để nhập ID."
   done
-  GAME_ID=$v
 }
 
-set_game() {                 # bash setup.sh game [ID] : đổi game rồi cho tất cả tab vào
+set_game() {                 # bash setup.sh game [ID] : chọn game rồi cho tất cả tab vào
   mkdir -p "$SAVE"; local GAME_ID=""
-  [[ -f "$ANSWERS" ]] && source "$ANSWERS"
-  [[ -n "$1" ]] && GAME_ID=$1
-  [[ "$GAME_ID" =~ ^[0-9]+$ ]] || ask_game
+  if [[ "$1" =~ ^[0-9]{4,}$ ]]; then GAME_ID=$1; else ask_game; fi
   [[ -n "$GAME_ID" ]] || return 1
-  [[ -f "$ANSWERS" ]] || return 0
+  [[ -f "$ANSWERS" ]] || { PICKED_GAME=$GAME_ID; return 0; }
   sed -i '/^GAME_ID=/d' "$ANSWERS"; echo "GAME_ID=$GAME_ID" >> "$ANSWERS"
 }
 
@@ -291,13 +408,13 @@ collect_answers() {
     say "Dùng câu trả lời đã lưu (muốn đổi: bash ~/setup-clone/setup.sh hoi)"
   else
     while true; do
-      echo; ask_count "Số lượng Delta? (Enter=bỏ qua): "; DELTA_COUNT=$REPLY_COUNT
-      ask_count "Số lượng ArceusX (QT)? (Enter=bỏ qua): "; ARCEUS_QT_COUNT=$REPLY_COUNT
-      ask_count "Số lượng ArceusX (VNG)? (Enter=bỏ qua): "; ARCEUS_VNG_COUNT=$REPLY_COUNT
+      echo; ask_count "Số lượng Delta"; DELTA_COUNT=$REPLY_COUNT
+      ask_count "Số lượng ArceusX (QT)"; ARCEUS_QT_COUNT=$REPLY_COUNT
+      ask_count "Số lượng ArceusX (VNG)"; ARCEUS_VNG_COUNT=$REPLY_COUNT
       (( DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT > 0 )) && break
       warn "Phải chọn ít nhất 1 APK."
     done
-    echo; printf 'Cài Banana vào Delta AutoExecute? (Nhập "y" để đồng ý, Enter bỏ qua): '; IFS= read -r BANANA </dev/tty || BANANA=""
+    echo; prompt "Cài Banana vào Delta AutoExecute" "y = đồng ý · Enter = bỏ qua"; IFS= read -r BANANA </dev/tty || BANANA=""
     [[ "$BANANA" =~ ^[Yy]$ ]] && BANANA=y || BANANA=n
     collect_scripts
     ask_game
@@ -320,14 +437,46 @@ init_apps_data() {
     pkg="${PKG_MAP[$id]:-}"; [[ -z "$pkg" ]] && continue
     db=$(rsu "find /data/data/$pkg /data/user/0/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r')
     if [[ -n "$db" ]]; then say "Clone $id ($pkg): Đã có data."; DB_MAP[$id]="$db"; continue; fi
-    printf '[Clone %s - %s] Mở app tạo data... ' "$id" "${TYPE_MAP[$id]}"
+    printf ' %s›%s Clone %s (%s) · tạo data  ' "$C_CYN" "$RST" "$id" "${TYPE_MAP[$id]}"
     act=$(rsu "cmd package resolve-activity --brief '$pkg' 2>/dev/null | tail -n 1" | tr -d '\r')
     if [[ "$act" == *"/"* ]]; then rsu "am start -n '$act'" >/dev/null; else rsu "monkey -p '$pkg' -c android.intent.category.LAUNCHER 1" >/dev/null; fi
     wait_time=0; while (( wait_time < 15 )); do sleep 1; wait_time=$((wait_time+1)); db=$(rsu "find /data/data/$pkg /data/user/0/$pkg -type f -name Cookies 2>/dev/null | head -1" | tr -d '\r'); [[ -n "$db" ]] && break; done
     rsu "am force-stop '$pkg'" >/dev/null; sleep 1; rsu "am start -n com.termux/.app.TermuxActivity" >/dev/null
-    if [[ -n "$db" ]]; then DB_MAP[$id]="$db"; printf 'OK\n'; say "  -> Data: $db"; else printf 'Chưa thấy Cookies.\n'; fi
+    if [[ -n "$db" ]]; then DB_MAP[$id]="$db"; okm; echo "Data clone $id: $db" >> "$LOG"; else badm "chưa thấy Cookies"; fi
   done
   rsu "settings put system user_rotation '$OLD_ROT'" >/dev/null; rsu "settings put system accelerometer_rotation '$OLD_ACCEL'" >/dev/null
+}
+
+# ===== NGÔN NGỮ MÁY: tool dò nút theo ảnh tiếng Anh nên phải để máy ở English =====
+is_en() { [[ "$1" == en || "$1" == en-* || "$1" == en_* ]]; }
+lang_now() {
+  local c l
+  c=$(rsu "am get-config" | head -3)
+  l=$(grep -oE '(^|[ -])[a-z]{2,3}-r[A-Z]{2}' <<< "$c" | head -1 | grep -oE '[a-z]{2,3}-r[A-Z]{2}')
+  if [[ -n "$l" ]]; then printf '%s' "${l/-r/-}"; return; fi
+  l=$(rsu "settings get system system_locales" | tr -d '\r\n'); [[ "$l" == null ]] && l=""
+  [[ -z "$l" ]] && l=$(rsu "getprop persist.sys.locale" | tr -d '\r\n')
+  [[ -z "$l" ]] && l=$(rsu "getprop ro.product.locale" | tr -d '\r\n')
+  printf '%s' "${l%%,*}"
+}
+ensure_english() {
+  local cur p
+  cur=$(lang_now)
+  if is_en "$cur"; then say "Ngôn ngữ máy: English ($cur)"; return 0; fi
+  info "Ngôn ngữ máy đang là ${cur:-không rõ}, đổi sang English..."
+  mkdir -p "$SAVE"; echo "${cur:-unknown}" > "$SAVE/ngonngu_cu.txt"
+  rsu "settings put system system_locales en-US; setprop persist.sys.locale en-US; setprop persist.sys.language en; setprop persist.sys.country US" >/dev/null
+  rsu "cmd locale set-app-locales com.android.chrome --locales en-US" >/dev/null
+  [[ -f "$PKG_LIST" ]] && while read -r _ p; do rsu "cmd locale set-app-locales '$p' --locales en-US" >/dev/null; done < "$PKG_LIST"
+  rsu "am broadcast -a android.intent.action.LOCALE_CHANGED" >/dev/null
+  sleep 2
+  cur=$(lang_now)
+  if is_en "$cur"; then say "Đã đổi sang English ($cur)"
+  elif is_en "$(rsu 'settings get system system_locales' | tr -d '\r\n')"; then
+    info "Đã đặt English, app sẽ đổi khi mở lại"
+  else
+    warn "Chưa đổi được. Vào Cài đặt > Hệ thống > Ngôn ngữ, chọn English rồi chạy lại."
+  fi
 }
 
 # ===== LẤY KEY DELTA (tự dò nút bằng ảnh) =====
@@ -348,13 +497,14 @@ write_assets() {
   mkdir -p "$KDIR" "$WORK"
   python -c 'import numpy, PIL' >/dev/null 2>&1 || { auto_yes; pkg install -y python python-numpy python-pillow >>"$LOG" 2>&1; }
   cat > "$KDIR/find.py" <<'PYEOF'
-import sys, os
+import sys, os, json
 import numpy as np
 from PIL import Image
 
-def load(path, k):
-    im = Image.open(path).convert('L')
-    return im.resize((im.width // k, im.height // k), Image.LANCZOS) if k > 1 else im
+TH = {'keybox': 0.62, 'gotit': 0.85}          # ngưỡng riêng, mặc định 0.75
+WIN = {'receive', 'cont', 'keybox', 'noshow', 'oldapp'}   # nút nằm trong cửa sổ game, cùng một cỡ
+WIDE = (1.0, 1.1, 0.91, 1.2, 0.83, 1.045, 0.955)
+KEY_FROM_CONT = (-39, -78)                    # ô key lệch nút Continue (tính theo ảnh mẫu cao 1080)
 
 def ok_button(shot, x, y):
     band = np.asarray(Image.open(shot).convert('L'))[max(y - 8, 0):y + 8]
@@ -367,40 +517,85 @@ def ok_button(shot, x, y):
     return last - 6
 
 def main(shot, names, tdir):
-    w, h = Image.open(shot).size
+    im = Image.open(shot).convert('L')
+    w, h = im.size
     k = 2 if max(w, h) > 1400 else 1
-    I = np.asarray(load(shot, k), np.float64)
+    I = np.asarray(im.resize((w // k, h // k), Image.LANCZOS) if k > 1 else im, np.float64)
     H, W = I.shape
     size = (H + 96, W + 320)
     FI = np.fft.rfft2(I, size)
     S = np.pad(I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
     S2 = np.pad(I * I, ((1, 0), (1, 0))).cumsum(0).cumsum(1)
     box = lambda A, th, tw: A[th:, tw:] - A[:-th, tw:] - A[th:, :-tw] + A[:-th, :-tw]
-    base = min(w, h) / 1080          # ảnh mẫu cắt từ màn cao 1080
-    seen = []
-    for name in names:               # tên đứng trước được ưu tiên
-        t = Image.open(os.path.join(tdir, name + '.png')).convert('L')
-        top = (0, 0, 0)
-        for s in (1, 0.955, 1.045, 0.91, 1.09):
-            tw, th = round(t.width * base * s / k), round(t.height * base * s / k)
-            T = np.asarray(t.resize((tw, th), Image.LANCZOS), np.float64)
-            T -= T.mean()
-            num = np.fft.irfft2(FI * np.conj(np.fft.rfft2(T, size)), size)[:H - th + 1, :W - tw + 1]
-            var = box(S2, th, tw) - box(S, th, tw) ** 2 / (tw * th)
-            ok = var > tw * th * 25
-            score = np.where(ok, num / np.sqrt(np.where(ok, var, 1) * (T * T).sum()), 0)
-            y, x = np.unravel_index(score.argmax(), score.shape)
-            if score[y, x] > top[0]:
-                top = (score[y, x], (x + tw / 2) * k, (y + th / 2) * k)
-            if top[0] >= 0.85:
+    base = min(w, h) / 1080                   # ảnh mẫu cắt từ màn cao 1080
+    cache_f = os.path.join(tdir, 'scales.json')
+    try:
+        cache = json.load(open(cache_f))
+    except Exception:
+        cache = {}
+    old = dict(cache)
+    tpl = {}
+
+    def match(name, s):
+        if name not in tpl:
+            tpl[name] = Image.open(os.path.join(tdir, name + '.png')).convert('L')
+        t = tpl[name]
+        tw, th = round(t.width * base * s / k), round(t.height * base * s / k)
+        if tw < 6 or th < 6 or tw >= W or th >= H:
+            return 0, 0, 0
+        T = np.asarray(t.resize((tw, th), Image.LANCZOS), np.float64)
+        T -= T.mean()
+        num = np.fft.irfft2(FI * np.conj(np.fft.rfft2(T, size)), size)[:H - th + 1, :W - tw + 1]
+        var = box(S2, th, tw) - box(S, th, tw) ** 2 / (tw * th)
+        ok = var > tw * th * 25
+        score = np.where(ok, num / np.sqrt(np.where(ok, var, 1) * (T * T).sum()), 0)
+        y, x = np.unravel_index(score.argmax(), score.shape)
+        return float(score[y, x]), (x + tw / 2) * k, (y + th / 2) * k
+
+    def best(name, scales):
+        top = (0, 0, 0, 1.0)
+        for s in scales:
+            sc, x, y = match(name, s)
+            if sc > top[0]:
+                top = (sc, x, y, s)
+            if sc >= 0.85:
                 break
+        return top
+
+    def hit(name, x, y, sc, s):
+        x, y = int(x), int(y)
+        if name == 'oldapp':                  # thấy CHECK FOR UPDATE thì bấm chữ OK cùng hàng
+            x = ok_button(shot, x, y)
+        for n in (WIN if name in WIN or name == 'keybox' else {name}):
+            cache[n] = round(s, 3)
+        if cache != old:
+            try:
+                json.dump(cache, open(cache_f, 'w'))
+            except Exception:
+                pass
+        print(name, x, y, round(sc, 3))
+        sys.exit(0)
+
+    seen = []
+    for stage in (0, 1):
+        for name in names:
+            c = cache.get(name, 1.0)
+            scales = [c] if stage == 0 else [s for s in WIDE if abs(s - c) > 0.02]
+            top = best(name, scales)
+            if top[0] >= TH.get(name, 0.75):
+                hit(name, top[1], top[2], top[0], top[3])
+            seen.append('%s=%.2f' % (name, top[0]))
+        if stage == 0 and 'keybox' in names:  # ô key nhạt màu: suy ra từ nút Continue (rõ hơn)
+            c = cache.get('cont', 1.0)
+            top = best('cont', [c])
+            if top[0] >= 0.75:
+                f = base * top[3]
+                hit('keybox', top[1] + KEY_FROM_CONT[0] * f, top[2] + KEY_FROM_CONT[1] * f, top[0], top[3])
+    if 'keybox' in names:
+        top = best('cont', [cache.get('cont', 1.0)] + list(WIDE))
         if top[0] >= 0.75:
-            x, y = int(top[1]), int(top[2])
-            if name == 'oldapp':     # thấy CHECK FOR UPDATE thì bấm chữ OK cùng hàng
-                x = ok_button(shot, x, y)
-            print(name, x, y, round(float(top[0]), 3))
-            return
-        seen.append('%s=%.2f' % (name, top[0]))
+            f = base * top[3]
+            hit('keybox', top[1] + KEY_FROM_CONT[0] * f, top[2] + KEY_FROM_CONT[1] * f, top[0], top[3])
     sys.stderr.write('%dx%d khong thay: %s\n' % (w, h, ' '.join(seen)))
     sys.exit(1)
 
@@ -689,6 +884,33 @@ OSMbRoESFAeNU1Cswr4wYDHpSyfNEYRZH2VWkrSvdbghAJ9EzmsDxbk6F61hmE3Dicmmt3eHLV4Y
 geet+XkrGrgqWHrHJxJJdqmTnrSkZ03sG2q+tf9i4o2l9/wYc5ksEPqWX/4Vo4svAmFEvD1+cOEd
 pBOIeuGFfzYun8OZ7Hef7MV4ff3C8/+FcfaN4v81/gFAl7I9y1va5AAAAABJRU5ErkJggg==
 B64
+  base64 -d > "$KDIR/gotit.png" <<'B64'
+iVBORw0KGgoAAAANSUhEUgAAAFAAAAAoCAAAAABMCyLdAAABCGlDQ1BJQ0MgUHJvZmlsZQAAeJx9
+kK1Ow1AYhp8DS/gJBMEEAnHExAxkIAhiaogGRwok61DtWVeztc1pCTcADoHFkRnuYLsF3EhIECgu
+YSEBTU4bcmbKq568ecT7fSBeAGotGMW5dp2O7Ho9ufKJQFDEV1lKdQT8vJfu294/XlXW+mGmgDnQ
+0F2vB6IO1KOSm4aDktuGb/I0B3FmWF+4JyD6QDNa4GCBVaqNfw+0R8NrZXezEcaX58AqsEuGi0PH
+3F8qyRiOv2H5wXbBI0zvYOfDdo0n2LqFycx29iepr/2iqgFLgwF8PcOmB9uvsH7194iKbbLY5pCQ
+EDEkRHJKjGIfySEtDjj6BabWPz+CHaivAAAEKklEQVR4Xt1WS08jRxCu6pnxC7+Wx5I1ZjEKEiKR
+dkWSjZQcIkXKNafc8itzyjFRcstG2YgsYvNg4wQwBmwwGHvGnpmuinp6XsaGA+KUQlj2zPTXX331
+VfXgV/CwIR4WDv7fgDxTrXtqqMDwIQEVGM5EvCdDuCVhAPN226BaFXzoQCQEFinpUD1wQ8o7AIMn
+U48zq18Uwc+uyV2AtwWH2mnEm7j30BARpzONI0k5yEFlFVZPZ4yMwR3WNgnIqZ8RZOCf4E5INQZE
+JIBsKYOe7ZBazqJYsMgekDlnCMEBtBwNVJWsCjiDbD6jqCpZPcdVewcsY0BmAKu6UTWuD1qej8CG
+VV8pD0/33WJjLqOZsX1mMwIXN6nzdqFWMjjg5fYPe9IIlU0YgjH/fOtxDri7/3PHhrnVF0+rphyc
+vB59vDynnmaAk90jSQCLnzt7hxvbyyYIYMbrA7unHTbhQy5uba/2O17xcX64O6Las20Y9AulZ9Qe
+mDauVOC0RxdDUrbJPR2cCKdnisoaXB3S8GqcVCmV8vynjd4Pv/UbX2x+0jsWWy9Kv778Y+3Dz97n
+b8fAX37gfrfje2MZyI/AvLNnic2vee8bV3ouiMhMESBCYbk23N+7kAevZc7PVZ7kWr83nX8ztXeW
+ivYQxkSjviQKsAIBJLtsM/nDMesrOiJAxvJ8/rJ97pLf9Eq97HIVW+1LGp4eLZYfnXtACL4rdSlV
+CwKwDyxBsOer0sSNY8b1zpWFfU1omO1ToOpSwes6TIZ/7uSXWspryi+BpwPfBX5R6TMFX+OGMaO5
+hpYFUmJ9vZ5BfnVhCXLV1r5LaArlUQ2h/olV5kHQVOslGmKwdWGhVilkTy6J0DCQURgIklIaxU2j
+e2ZqRMQagu9zJov2ed6oVopiJI28hQAiZ0rHZ1STKo4gfx1TQzYaDgiXHVleNLq7P/51zTg67pu1
+khCUf1IYta8Rg0JOrZ4RIUNkHHYusvWN7thHg/xxp7tWawyGufVV6HbHmOKkYZOPGxECMsDo7M+t
+d6nZza2XpTceHa01Pnp0vNSotw6upAJU81VTDGdCIOEU6WR8iYvvB+89rfsic/l3c8xvmOefb2Wp
++cuOB8xSYuhfZCAi7TxmNVMmImk9cA8zTq1k+oOzt22J52/MlYWs12/tHZEA/MfyOzKsLFz9NGpK
+hdR7RQf6alKw6GVJzxOrkrEd1epqdytfGTqjcOKyGnBCZyiF8nhkmsmhnz6kGFBeCZKh4kiOJwlF
+1BPaKypTIyr4jAMkDahUoqSASri4MaPKputw90GfyKt7M5og2oFhB6vd1F9UiRlHaZp0eDtaEZ5L
+Ua8lfKLhrPO/wTMNmDpv495PYoJNNK1SLxZhiHgLnUi4LCY7EfFLyQxDpwAnMEJqs7s2ujpDujTg
+w8Y9XkXujgcH/A8HGRTqmSsvsgAAAABJRU5ErkJggg==
+B64
   base64 -d > "$KDIR/oldapp.png" <<'B64'
 iVBORw0KGgoAAAANSUhEUgAAAL4AAAAdCAAAAAAxl4kBAAABCGlDQ1BJQ0MgUHJvZmlsZQAAeJx9
 kK1Ow1AYhp8DS/gJBMEEAnHExAxkIAhiaogGRwok61DtWVeztc1pCTcADoHFkRnuYLsF3EhIECgu
@@ -754,7 +976,7 @@ tap_btn() { local x y; read -r _ x y _ <<< "$1"; rsu "input tap $x $y" >/dev/nul
 wait_tap() {
   local end=$((SECONDS + $1)) r
   while (( SECONDS < end )); do
-    if r=$(find_btn oldapp noshow "$2"); then
+    if r=$(find_btn oldapp noshow gotit "$2"); then
       tap_btn "$r"
       [[ "$r" == "$2 "* ]] && return 0
       say "Đã tắt bảng thông báo."
@@ -767,9 +989,13 @@ wait_tap() {
 dismiss_dialogs() {          # tắt các bảng thông báo trong <số giây>
   local end=$((SECONDS + $1)) r
   while (( SECONDS < end )); do
-    r=$(find_btn oldapp noshow) && tap_btn "$r"
+    r=$(find_btn oldapp noshow gotit) && tap_btn "$r"
     sleep 2
   done
+}
+
+quiet_system() {            # tắt hẳn bảng xanh "Viewing full screen" (khỏi phải bấm GOT IT)
+  rsu "settings put secure immersive_mode_confirmations confirmed" >/dev/null
 }
 
 screen_size() {              # SW x SH khi máy nằm ngang
@@ -814,8 +1040,11 @@ open_center() {              # một cửa sổ ở giữa, đúng cỡ để d�
 # tất cả clone vào game đã chọn, xếp 4 góc (hơn 4 thì chồng lại từ góc đầu)
 join_all() {
   [[ -f "$ANSWERS" ]] && source "$ANSWERS"
-  [[ -n "${GAME_ID:-}" ]] || return 0
+  GAME_ID=${PICKED_GAME:-${GAME_ID:-}}
+  [[ -n "$GAME_ID" ]] || return 0
   [[ -s "$PKG_LIST" ]] || { warn "Chưa có danh sách clone, chạy full một lần trước."; return 1; }
+  step "Vào game · xếp 4 góc"
+  quiet_system
   local pkgs=() p i=0 l t r b top=24 midx midy
   mapfile -t pkgs < <(awk '{print $2}' "$PKG_LIST")
   screen_size; midx=$((SW/2)); midy=$(( top + (SH-top)/2 ))
@@ -862,7 +1091,10 @@ copy_in_chrome() {
   local start=$SECONDS r closed=0 tapped=0
   DKEY=""
   while (( SECONDS - start < 150 )); do
-    if r=$(find_btn oldapp noshow nologin copy); then
+    if (( closed == 0 )) && { (( SECONDS - start >= 3 )) && [[ -n "$(rsu 'pidof com.android.chrome')" ]] || (( SECONDS - start > 15 )); }; then
+      rsu "am force-stop '$1'" >/dev/null; closed=1    # Chrome đã lên: đóng game ngay, cửa sổ nổi che nút Copy
+    fi
+    if r=$(find_btn oldapp noshow gotit nologin copy); then
       tap_btn "$r"
       case $r in
         nologin*) say "Đã bỏ qua đăng nhập Chrome."; sleep 4 ;;
@@ -874,13 +1106,10 @@ copy_in_chrome() {
     if [[ -n "$DKEY" ]]; then
       echo "$DKEY" > "$KEY_SAVE"; say "Đã lưu key vào $KEY_SAVE"; return 0
     fi
-    if (( closed == 0 && SECONDS - start > 10 )) && { [[ -n "$(rsu 'pidof com.android.chrome')" ]] || (( SECONDS - start > 30 )); }; then
-      rsu "am force-stop '$1'" >/dev/null; closed=1    # đóng game: cửa sổ nổi che trang web
-    fi
     if (( tapped && SECONDS - tapped > 40 )); then
       warn "Đã bấm Copy nhưng không đọc được key, thử dán từ bộ nhớ."; return 0
     fi
-    sleep 2
+    sleep 1
   done
   return 1
 }
@@ -900,8 +1129,11 @@ fail_key() {
 }
 
 getkey_run() {
+  step "Lấy key Delta"
   find_su || { err "Không có root."; return 1; }
   termux-wake-lock >/dev/null 2>&1 || true
+  ensure_english
+  quiet_system
   auto_yes
   python -c 'import numpy, PIL' >/dev/null 2>&1 || {
     say "Cài thư viện dò ảnh..."; mkdir -p "$WORK"; pkg install -y python python-numpy python-pillow >>"$LOG" 2>&1; }
@@ -912,7 +1144,7 @@ getkey_run() {
   [[ -f "$PKG_LIST" ]] && pkg=$(awk '$1=="delta"{print $2; exit}' "$PKG_LIST")
   if [[ -z "$pkg" ]]; then
     rsu "pm list packages" | grep -iE 'roblox|delta' | sed 's/^package://'
-    printf 'Nhập package clone Delta muốn dùng: '; read -r pkg </dev/tty
+    prompt "Nhập package clone Delta muốn dùng"; read -r pkg </dev/tty
   fi
   [[ -n "$pkg" ]] || { err "Không có clone Delta."; return 1; }
 
@@ -926,6 +1158,7 @@ getkey_run() {
   done
   (( got )) || { fail_key "Không lấy được key (không thấy Receive Key hoặc Copy)"; return 1; }
 
+  rsu "am force-stop com.android.chrome" >/dev/null      # đóng Chrome ngay, khỏi nằm đè sau game
   say "Mở lại game để nhập key..."
   open_center "$pkg"
   wait_tap 120 keybox || { fail_key "Không thấy ô Key_example"; return 1; }
@@ -941,32 +1174,37 @@ getkey_run() {
   close_all "$pkg"
   (( stuck )) && rsu "am start -n com.termux/.app.TermuxActivity" >/dev/null
   if (( stuck )); then warn "Bảng key vẫn còn sau Continue, kiểm tra /sdcard/Download/getkey.png"; return 1; fi
-  say "Xong, đã nhập key."
+  KEY_MSG="Key Delta: đã nhập"; say "Xong, đã nhập key."
   join_all
 }
 
 main() {
-  fix_tty
+  fix_tty; banner; STEP_T=7
+  step "Kiểm tra máy"
   mkdir -p "$WORK"; chmod 777 "$WORK"; : > "$LOG"; termux-wake-lock >/dev/null 2>&1 || true
   SU=""; for p in su /system/xbin/su /system/bin/su /sbin/su /su/bin/su; do if command -v "$p" >/dev/null 2>&1; then SU="$p"; break; fi; done
   if [[ -z "$SU" ]] || ! "$SU" -c id </dev/null 2>/dev/null | grep -q 'uid=0'; then err "Không có root."; return 1; fi
   say "Đã có root."
+  ensure_english
   
   SIZE=$(rsu "wm size" | grep -i physical | grep -oE '[0-9]+x[0-9]+' | head -1); [[ -z "$SIZE" ]] && SIZE=$(rsu "wm size" | grep -oE '[0-9]+x[0-9]+' | head -1)
   if [[ -n "$SIZE" ]]; then W=${SIZE%x*}; H=${SIZE#*x}; SMALL=$(( W < H ? W : H )); DPI=$(( SMALL * 160 / TARGET_SW )); rsu "wm density $DPI" >/dev/null; say "Đã chỉnh DPI $DPI."; fi
   
+  step "Câu hỏi cài đặt"
   collect_answers
+  step "Chuẩn bị thư viện"
   auto_yes
   setup_termux_packages || return 1
 
   TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
   
+  step "Tải và cài clone"
   QB_MSG="QuickBubble: chưa cài"; qb="$WORK/QuickBubble.apk"
-  printf 'Tải QuickBubble... '
+  printf ' %s›%s QuickBubble  ' "$C_CYN" "$RST"
   download_one "qb" "$qb" "$BASE_URL/QuickBubble.apk" "QuickBubble.apk"
   if [ $? -eq 0 ] && [ -s "$qb" ]; then 
-    if install_apk "$qb" "QuickBubble"; then echo "OK"; QB_MSG="QuickBubble: đã cài"; else echo "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi
-  else echo "lỗi tải"; QB_MSG="QuickBubble: lỗi tải"; fi
+    if install_apk "$qb" "QuickBubble"; then okm "đã cài"; QB_MSG="QuickBubble: đã cài"; else badm "lỗi cài"; QB_MSG="QuickBubble: lỗi cài"; fi
+  else badm "lỗi tải"; QB_MSG="QuickBubble: lỗi tải"; fi
   rm -f "$qb"
   
   OK_LIST=(); FAIL_LIST=(); declare -A PKG_MAP=(); declare -A TYPE_MAP=(); declare -A DB_MAP=(); APK_IDS=(); APK_TYPES=(); APK_FILES=()
@@ -975,18 +1213,18 @@ main() {
   for ((n=1; n<=ARCEUS_QT_COUNT; n++)); do APK_IDS+=("$id"); APK_TYPES+=("arceus_qt"); APK_FILES+=("${n}qt.apk"); id=$((id+1)); done
   for ((n=1; n<=ARCEUS_VNG_COUNT; n++)); do APK_IDS+=("$id"); APK_TYPES+=("arceus_vng"); APK_FILES+=("${n}vng.apk"); id=$((id+1)); done
   
-  say "Tải $TOTAL APK song song..."; pids=()
+  info "Tải $TOTAL APK song song..."; pids=()
   for idx in "${!APK_IDS[@]}"; do
     id="${APK_IDS[$idx]}"; filename="${APK_FILES[$idx]}"; ( download_one "$id" "$WORK/$id.apk" "$BASE_URL/$filename" "$filename" ) & pids+=("$!")
     if ((${#pids[@]} >= 3)); then wait "${pids[0]}" || true; pids=("${pids[@]:1}"); fi
   done; for pid in "${pids[@]}"; do wait "$pid" || true; done
   
-  say "Bắt đầu cài đặt..."
+  info "Bắt đầu cài đặt..."
   for idx in "${!APK_IDS[@]}"; do
     id="${APK_IDS[$idx]}"; type="${APK_TYPES[$idx]}"; filename="${APK_FILES[$idx]}"; f="$WORK/$id.apk"
-    printf '[Clone %s - %s] Cài %s... ' "$id" "$type" "$filename"
+    printf ' %s›%s Clone %s · %s  ' "$C_CYN" "$RST" "$id" "$type"
     
-    if [ ! -s "$f" ]; then echo "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
+    if [ ! -s "$f" ]; then badm "lỗi tải"; FAIL_LIST+=("$id/$type tải lỗi"); continue; fi
     
     before=$(rsu "pm list packages" | tr -d '\r' | sort)
     
@@ -998,16 +1236,17 @@ main() {
         pkgname=$(comm -13 <(printf '%s\n' "$before") <(printf '%s\n' "$after") | sed 's/^package://' | head -1)
       fi
       if [[ -n "$pkgname" ]]; then 
-        echo "OK"; say "  -> Package: $pkgname"; OK_LIST+=("$id"); PKG_MAP[$id]="$pkgname"; TYPE_MAP[$id]="$type"
+        okm; echo "Clone $id package: $pkgname" >> "$LOG"; OK_LIST+=("$id"); PKG_MAP[$id]="$pkgname"; TYPE_MAP[$id]="$type"
       else 
-        echo "Lỗi Package"; FAIL_LIST+=("$id/$type không package")
+        badm "lỗi package"; FAIL_LIST+=("$id/$type không package")
       fi
     else 
-      echo "lỗi cài"; FAIL_LIST+=("$id/$type cài lỗi")
+      badm "lỗi cài"; FAIL_LIST+=("$id/$type cài lỗi")
     fi
     rm -f "$f"
   done
   
+  step "Cấu hình"
   DELTA_MSG="Config Banana: bỏ qua"; if [[ "$BANANA" == y ]]; then if [[ -n "$BANANA_KEY" ]]; then if make_delta_config; then DELTA_MSG="Config Banana: đã chép"; else DELTA_MSG="Config Banana: lỗi chép"; fi; else DELTA_MSG="Config Banana: thiếu key"; fi; fi
   
   add_custom_scripts
@@ -1017,13 +1256,18 @@ main() {
   
   mkdir -p "$(dirname "$PKG_LIST")"; : > "$PKG_LIST"
   for id in "${OK_LIST[@]}"; do echo "${TYPE_MAP[$id]} ${PKG_MAP[$id]}" >> "$PKG_LIST"; done
-  if grep -q '^delta ' "$PKG_LIST"; then getkey_run || warn "Chưa lấy được key."; else find_su && write_assets && join_all; fi
+  KEY_MSG=''
+  if grep -q '^delta ' "$PKG_LIST"; then
+    getkey_run || warn "Chưa lấy được key."
+    [[ -n "$KEY_MSG" ]] || KEY_MSG="Key Delta: chưa lấy được"
+  else STEP_T=6; find_su && write_assets && join_all; fi
 
-  echo "=================================================="; say "HOÀN TẤT"; echo "Cài thành công: ${#OK_LIST[@]}/$TOTAL clone"; ((${#FAIL_LIST[@]})) && warn "Lỗi: ${FAIL_LIST[*]}"; echo "$QB_MSG"; echo "$DELTA_MSG"; echo "$LOGIN_DELTA_MSG"; echo "Login ArceusX: TỰ ĐĂNG NHẬP THỦ CÔNG"; echo "Log: $LOG"; echo "=================================================="
+  summary_card
 }
 case "${1:-}" in
-  getkey) getkey_run ;;
+  getkey) mini "lấy key Delta"; getkey_run ;;
   hoi)    REASK=1; main ;;
-  game)   set_game "${2:-}" && find_su && write_assets && join_all ;;
+  english) mini "đổi ngôn ngữ"; SU=""; find_su && ensure_english ;;
+  game)   mini "chọn game"; set_game "${2:-}" && find_su && write_assets && join_all ;;
   *)      main "$@" ;;
 esac
