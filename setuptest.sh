@@ -245,21 +245,32 @@ check_cookie_alive() {
   return 0
 }
 
+_rows() { local n=$(( ($1 + $2 - 1) / $2 )); (( n < 1 )) && n=1; echo "$n"; }
+
+hide_pasted() {               # xóa phần vừa dán khỏi màn hình: $1 = số dòng terminal đã dùng
+  local rows=$1 lines; lines=$(tput lines 2>/dev/null || echo 30)
+  if (( rows <= lines - 3 )); then printf '\e[%dA\e[J' "$rows"
+  else printf '\e[2J\e[3J\e[H'; banner; fi
+}
+
 read_cookies_interactive() {
-  local line c empty_count=0 raw_input=""
+  local line c empty_count=0 raw_input="" cols rows=0 n=0
   local all=(); VALID_COOKIES=()
-  echo; info "Cookie: dán vào (Enter 1 lần bỏ qua, 3 lần chạy) · nội dung được ẩn"; prompt "Dán cookie"
-  IFS= read -rs line </dev/tty || line=""
+  cols=$(tput cols 2>/dev/null || echo 60); (( cols < 20 )) && cols=60
+  echo; info "Cookie: dán vào (Enter 1 lần bỏ qua, 3 lần chạy)"; prompt "Dán cookie"
+  IFS= read -r line </dev/tty || line=""
   line=$(printf '%s' "$line" | tr -d '\r')
-  if [ -z "$line" ]; then echo; return 1; fi
-  printf ' %s•%s' "$GRY" "$RST"
+  if [ -z "$line" ]; then return 1; fi
+  rows=$(( rows + $(_rows $(( ${#line} + 16 )) "$cols") )); n=1
   raw_input+="$line"$'\n'
-  while IFS= read -rs line || [ -n "$line" ]; do
+  while IFS= read -r line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | tr -d '\r')
-    if [ -z "$line" ]; then empty_count=$((empty_count+1)); [ "$empty_count" -ge 3 ] && break; else empty_count=0; printf '%s•%s' "$GRY" "$RST"; fi
+    if [ -z "$line" ]; then empty_count=$((empty_count+1)); rows=$((rows + 1)); [ "$empty_count" -ge 3 ] && break
+    else empty_count=0; rows=$(( rows + $(_rows "${#line}" "$cols") )); n=$((n + 1)); fi
     raw_input+="$line"$'\n'
   done </dev/tty
-  echo
+  hide_pasted $((rows + 1))
+  info "Cookie: đã nhận $n dòng · nội dung đã ẩn"
   raw_input=$(printf '%s' "$raw_input" | sed 's/_|WARNING/\n_|WARNING/g')
   while IFS= read -r line; do
     [ -z "$line" ] && continue
@@ -507,6 +518,9 @@ for n in ET.parse(sys.argv[1]).getroot().iter("node"):
     txt = (n.get("text") or n.get("content-desc") or "").strip()
     if txt: nodes.append((norm(txt), txt, (l + r) // 2, (t + bt) // 2))
 
+if len(sys.argv) > 3 and sys.argv[3] == "texts":
+    print(" | ".join(x[1] for x in nodes[:14])); sys.exit(0)
+
 def first(pred):
     for x in nodes:
         if pred(x[0]): return x
@@ -524,7 +538,7 @@ x = first(lambda s: s in ("english", "tieng anh"))
 if x: tap(x)
 # 4) nút thêm ngôn ngữ (chỉ bấm 1 lần: trang sau cũng có tiêu đề cùng chữ)
 added = len(sys.argv) > 2 and sys.argv[2] == "1"
-x = first(lambda s: re.search(r"(them ngon ngu|add a language|add language)", s))
+x = first(lambda s: re.search(r"(them (mot )?ngon ngu|add (a )?language)", s))
 if x and not added:
     print("TAPADD %d %d %s" % (x[2], x[3], x[1].replace("\n", " ")[:40])); sys.exit(0)
 # 5) English đã có trong danh sách nhưng chưa đứng đầu: cần kéo tay
@@ -536,13 +550,18 @@ ULEOF
 }
 
 english_via_ui() {            # mở Cài đặt > Ngôn ngữ, tự bấm thêm English (Hoa Kỳ) làm ngôn ngữ chính
-  write_ui_lang; mkdir -p "$WORK"
+  mkdir -p "$WORK"
+  if ! command -v python >/dev/null 2>&1; then say "Cài python để tự đổi ngôn ngữ..."; pkg install -y python >>"$LOG" 2>&1; fi
+  command -v python >/dev/null 2>&1 || { warn "Không có python nên không tự đổi ngôn ngữ được."; return 1; }
+  write_ui_lang
   local i act x1 y1 x2 y2 swipes=0 added=0 retried=0 xml="$WORK/ui_lang.xml"
   rsu "am start -a android.settings.LOCALE_SETTINGS" >/dev/null; sleep 3
   for i in {1..28}; do
     is_en "$(lang_now)" && break
-    rsu "uiautomator dump '$xml'" >/dev/null
-    act=$(python "$KDIR/ui_lang.py" "$xml" "$added" 2>/dev/null)
+    rm -f "$xml"; rsu "uiautomator dump '$xml'" >/dev/null
+    [[ -s "$xml" ]] || { sleep 1; rsu "uiautomator dump '$xml'" >/dev/null; }
+    act=$(python "$KDIR/ui_lang.py" "$xml" "$added" 2>>"$LOG")
+    echo "english[$i] ${act:-<rỗng>}" >> "$LOG"
     case "$act" in
       TAPADD*) added=1; read -r _ x1 y1 _ <<< "$act"; rsu "input tap $x1 $y1" >/dev/null; swipes=0; sleep 2 ;;
       TAP*)    read -r _ x1 y1 _ <<< "$act"; rsu "input tap $x1 $y1" >/dev/null; swipes=0; sleep 2 ;;
@@ -553,6 +572,8 @@ english_via_ui() {            # mở Cài đặt > Ngôn ngữ, tự bấm thêm
       *)       sleep 1 ;;
     esac
   done
+  LANG_SEEN=$(python "$KDIR/ui_lang.py" "$xml" 0 texts 2>/dev/null)
+  rsu "screencap -p /sdcard/Download/lang.png" >/dev/null
   rsu "am force-stop com.android.settings" >/dev/null
 }
 
@@ -566,6 +587,8 @@ ensure_english() {
   cur=$(lang_now)
   if ! is_en "$cur"; then
     warn "Chưa tự đổi được. Vào Cài đặt > Hệ thống > Ngôn ngữ, thêm English (United States) rồi kéo lên đầu danh sách."
+    [[ -n "${LANG_SEEN:-}" ]] && warn "Màn hình lúc tool dừng: ${LANG_SEEN:0:230}"
+    warn "Ảnh màn hình: /sdcard/Download/lang.png (gửi cho người sửa tool)"
     prompt "Đổi xong thì nhấn Enter (gõ s để bỏ qua)"; read -r a </dev/tty || a=s
     [[ "$a" =~ ^[sS] ]] || cur=$(lang_now)
   fi
@@ -593,42 +616,61 @@ build_names() {               # clone Delta thứ k <-> cookie sống thứ k (�
   [[ -s "$TEN_FILE" ]]
 }
 
-# ghi tên vào bộ nhớ icon của launcher (app_icons.db), rồi khởi động lại launcher
+# ghi tên acc vào dữ liệu của launcher (bảng icons trong app_icons.db, hoặc bảng favorites trong launcher.db), rồi khởi động lại launcher
 apply_labels() {
-  local dbs=() db lp tmp="$WORK/icons.db" res uid gid n=0
-  mapfile -t dbs < <(rsu "find /data/user/0 -maxdepth 4 -name app_icons.db 2>/dev/null" | tr -d '\r' | grep '^/data/')
-  if (( ${#dbs[@]} == 0 )); then warn "Launcher không dùng app_icons.db nên chưa đổi được tên (xem tên acc ở bảng tổng kết)."; return 1; fi
+  local home lp="" dbs=() db tmp="$WORK/launcher_db.tmp" res ug n=0 names=""
+  home=$(rsu "cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME" | tr -d '\r' | tail -1)
+  [[ "${home%%/*}" == *.* ]] && lp=${home%%/*}
+  mapfile -t dbs < <(rsu "for d in /data/user/0 /data/user_de/0; do ls \$d/$lp/databases/*.db 2>/dev/null; find \$d -maxdepth 4 -name app_icons.db 2>/dev/null; done" | tr -d '\r' | grep '^/data/.*\.db$' | sort -u)
+  if (( ${#dbs[@]} == 0 )); then
+    warn "Không thấy dữ liệu của launcher${lp:+ ($lp)} nên chưa đổi được tên (xem tên acc ở bảng tổng kết)."; return 1
+  fi
   for db in "${dbs[@]}"; do
-    lp=${db#/data/user/0/}; lp=${lp%%/*}
-    rsu "am force-stop '$lp'" >/dev/null; sleep 4        # để launcher nạp lại icon theo ngôn ngữ mới trước đã
-    rsu "am force-stop '$lp'" >/dev/null; sleep 1
+    names+=" $(basename "$db")"
+    [[ -n "$lp" ]] && { rsu "am force-stop '$lp'" >/dev/null; sleep 3; }
+    ug=$(rsu "stat -c %u:%g '$db'" | grep -oE '[0-9]+:[0-9]+' | head -1)
     rm -f "$tmp"; rsu "cp '$db' '$tmp' && chown $(id -u):$(id -g) '$tmp' && chmod 600 '$tmp'" >>"$LOG"
-    res=$(python -c "
+    res=$(python - "$tmp" "$TEN_FILE" <<'PYL' 2>>"$LOG"
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1]); cur = con.cursor(); n = 0
 try:
-    cols = [r[1] for r in cur.execute('PRAGMA table_info(icons)')]
-    if 'label' not in cols or 'componentName' not in cols: print(0); sys.exit(0)
-    for line in open(sys.argv[2], encoding='utf-8'):
-        if '\t' not in line: continue
-        pkg, name = line.rstrip('\n').split('\t', 1)
-        cur.execute('UPDATE icons SET label = ? WHERE componentName LIKE ?', (name, pkg + '/%')); n += cur.rowcount
+    tabs = {r[0] for r in cur.execute("select name from sqlite_master where type='table'")}
+    names = [l.rstrip("\n").split("\t", 1) for l in open(sys.argv[2], encoding="utf-8") if "\t" in l]
+    cols = lambda t: {r[1] for r in cur.execute("PRAGMA table_info(%s)" % t)}
+    if "icons" in tabs and {"label", "componentName"} <= cols("icons"):
+        for pkg, nm in names:
+            cur.execute("UPDATE icons SET label = ? WHERE componentName LIKE ?", (nm, pkg + "/%")); n += cur.rowcount
+    if "favorites" in tabs and {"title", "intent"} <= cols("favorites"):
+        for pkg, nm in names:
+            cur.execute("UPDATE favorites SET title = ? WHERE intent LIKE ?", (nm, "%" + pkg + "/%")); n += cur.rowcount
+    for t in sorted(tabs):
+        if t in ("icons", "favorites") or t.startswith("sqlite_"): continue
+        cs = [r[1] for r in cur.execute('PRAGMA table_info("%s")' % t)]
+        for lc in [c for c in cs if c.lower() in ("label", "title", "name", "app_name", "appname")]:
+            for kc in [c for c in cs if c != lc]:
+                for pkg, nm in names:
+                    try:
+                        cur.execute('UPDATE "%s" SET "%s" = ? WHERE CAST("%s" AS TEXT) LIKE ?' % (t, lc, kc), (nm, "%" + pkg + "%")); n += cur.rowcount
+                    except Exception:
+                        pass
     con.commit()
-except Exception:
-    n = 0
-print(n); con.close()
-" "$tmp" "$TEN_FILE" </dev/null 2>>"$LOG")
+except Exception as e:
+    print("loi:", e, file=sys.stderr); n = 0
+print(n)
+PYL
+)
     res=${res//[^0-9]/}; : "${res:=0}"
     if (( res > 0 )); then
-      uid=$(rsu "stat -c %u '/data/user/0/$lp'" | grep -oE '[0-9]+' | head -1); gid=$(rsu "stat -c %g '/data/user/0/$lp'" | grep -oE '[0-9]+' | head -1)
-      [[ -z "$uid" ]] && uid=10000; [[ -z "$gid" ]] && gid=$uid
-      rsu "rm -f '$db-wal' '$db-shm' '$db-journal'; cp '$tmp' '$db' && chown $uid:$gid '$db' && chmod 600 '$db'; restorecon '$db'" >>"$LOG"
-      rsu "am force-stop '$lp'" >/dev/null
+      [[ -n "$ug" ]] || ug="1000:1000"
+      rsu "rm -f '$db-wal' '$db-shm' '$db-journal'; cp '$tmp' '$db' && chown $ug '$db' && chmod 600 '$db'; restorecon '$db'" >>"$LOG"
       n=$((n + res))
     fi
     rm -f "$tmp"
   done
-  (( n > 0 )) || { warn "Chưa thấy icon clone trong launcher, không đổi được tên."; return 1; }
+  [[ -n "$lp" ]] && rsu "am force-stop '$lp'" >/dev/null
+  if (( n == 0 )); then
+    warn "Launcher${lp:+ $lp} có:${names} nhưng chưa thấy icon clone trong đó nên không đổi được tên."; return 1
+  fi
   say "Đã đổi tên trên màn hình chính theo tên acc ($n)"
 }
 
@@ -1474,7 +1516,7 @@ CDPEOF
 cdp_read_key() {              # đọc key từ trang Chrome đang mở, in key ra stdout
   write_cdp
   local k
-  k=$(rsu "LD_LIBRARY_PATH=$PREFIX/lib $PREFIX/bin/python3 $KDIR/cdp_key.py" | grep -oE '(KEY|FREE|PREMIUM|TRIAL|VIP)_[A-Za-z0-9]{16,}' | head -1)
+  k=$(rsu "CDP_LIMIT=${CDP_LIMIT:-25} LD_LIBRARY_PATH=$PREFIX/lib $PREFIX/bin/python3 $KDIR/cdp_key.py" | grep -oE '(KEY|FREE|PREMIUM|TRIAL|VIP)_[A-Za-z0-9]{16,}' | head -1)
   [[ -n "$k" ]] || return 1
   printf '%s' "$k"
 }
@@ -1521,14 +1563,15 @@ read_key_chrome() {
   local start=$SECONDS r tapped=0
   DKEY=""
   while (( SECONDS - start < 90 )); do
-    DKEY=$(read_dump_key)
+    DKEY=$(CDP_LIMIT=2 cdp_read_key) || DKEY=""                       # đọc nội dung trang qua cổng gỡ lỗi
+    [[ -z "$DKEY" ]] && DKEY=$(read_dump_key)                          # không được thì đọc chữ trên màn hình
     [[ -z "$DKEY" ]] && (( tapped )) && DKEY=$(read_url_bar_key)
     if [[ -n "$DKEY" ]]; then echo "$DKEY" > "$KEY_SAVE"; say "Đã đọc key: ${DKEY:0:9}..."; return 0; fi
     if (( tapped && SECONDS - tapped > 30 )); then warn "Đã bấm Copy nhưng không đọc được key, thử dán từ bộ nhớ."; return 0; fi
     if r=$(find_btn oldapp noshow gotit nologin copy); then
       case $r in
-        nologin*) tap_btn "$r"; say "Đã bỏ qua đăng nhập Chrome."; sleep 3 ;;
-        copy*) if (( ! tapped && SECONDS - start >= 12 )); then tap_btn "$r"; tapped=$SECONDS; say "Không đọc được key từ trang, bấm Copy."; sleep 1; fi ;;
+        nologin*) tap_btn "$r"; say "Đã bỏ qua đăng nhập Chrome."; sleep 2 ;;
+        copy*) if (( ! tapped && SECONDS - start >= 40 )); then tap_btn "$r"; tapped=$SECONDS; say "Không đọc được key, bấm Copy (cách cuối)."; sleep 1; fi ;;
         *) tap_btn "$r" ;;
       esac
     fi
@@ -1536,12 +1579,11 @@ read_key_chrome() {
   return 1
 }
 
-# gõ key: lần 1 gõ một phát, các lần sau gõ từng ký tự cho chắc
-type_slow() {                 # gõ từng chữ cho đẹp: type_slow "chuỗi" [giây giữa 2 chữ]
-  local t="$1" d="${2:-0.08}" i ch s=""
-  for ((i = 0; i < ${#t}; i++)); do
-    ch="${t:i:1}"; [[ "$ch" == " " ]] && ch='%s'
-    s+="input text '$ch'; sleep $d; "
+type_slow() {                 # gõ theo cụm cho nhanh: type_slow "chuỗi" [số chữ mỗi lần gõ]
+  local t="$1" n="${2:-3}" i ch s=""
+  for ((i = 0; i < ${#t}; i += n)); do
+    ch="${t:i:n}"; ch=${ch// /%s}
+    s+="input text '$ch'; "
   done
   rsu "$s" >/dev/null
 }
@@ -1551,7 +1593,7 @@ clear_field() { rsu "input keyevent 123 $(printf '67 %.0s' {1..45})" >/dev/null;
 type_key() {
   local k="$DKEY"
   if [[ -z "$k" ]]; then rsu "input keyevent 279" >/dev/null; return; fi    # dán từ bộ nhớ tạm
-  type_slow "$k" 0.06
+  type_slow "$k" 5
 }
 
 # chờ tối đa $1 giây; trả 0 khi bảng nhập key đã biến mất (key được nhận, game sang giao diện khác)
@@ -1564,14 +1606,19 @@ panel_gone() {
   return 1
 }
 
-# Giai đoạn 3: gõ chữ ký, đợi 3s, xóa hết, rồi mới gõ key thật và bấm Continue.
+# Ngay khi bảng key hiện ra (trước mọi việc kiểm tra/lấy key): gõ chữ ký, đợi 3s, xóa hết
+intro_sign() {
+  wait_tap 120 keybox || return 1
+  say "tool by: kien_zc"
+  type_slow "tool by: kien_zc" 4; sleep 3
+  clear_field; sleep 1
+}
+
+# Giai đoạn 3: gõ key thật rồi bấm Continue.
 # Qua 8 giây bảng vẫn còn thì coi như key chưa được nhận.
 enter_key() {
   local a tries=${ENTER_TRIES:-3}
   wait_tap 10 keybox || { say "Mở lại game để nhập key..."; open_center "$1"; wait_tap 120 keybox || return 1; }
-  say "tool by: kien_zc"
-  type_slow "tool by: kien_zc" 0.1; sleep 3
-  clear_field; sleep 1
   for ((a = 1; a <= tries; a++)); do
     if (( a > 1 )); then
       wait_tap 20 keybox || return 1
@@ -1613,7 +1660,7 @@ getkey_run() {
   python -c 'import numpy, PIL' >/dev/null 2>&1 || { err "Không cài được numpy/pillow, xem $LOG"; return 1; }
   write_assets
 
-  local pkg="" try got=0 done_key=0 panel_up=0
+  local pkg="" try got=0 done_key=0
   [[ -f "$PKG_LIST" ]] && pkg=$(awk '$1=="delta"{print $2; exit}' "$PKG_LIST")
   if [[ -z "$pkg" ]]; then
     rsu "pm list packages" | grep -iE 'roblox|delta' | sed 's/^package://'
@@ -1622,22 +1669,21 @@ getkey_run() {
   [[ -n "$pkg" ]] || { err "Không có clone Delta."; return 1; }
 
   rsu "am force-stop com.android.chrome" >/dev/null
-  # Giai đoạn 0: key còn hạn (trên máy hoặc GitHub) thì nhập luôn, khỏi lấy key mới
+  # Mở game, gõ chữ ký ngay khi bảng key hiện ra, rồi mới kiểm tra key cũ hoặc bấm Get Key
+  info "Mở game"; say "Vào game $PLACE_ID..."
+  open_center "$pkg"
+  intro_sign || warn "Chưa thấy bảng nhập key, thử tiếp."
   if DKEY=$(cached_key); then
     info "Dùng lại key còn hạn: ${DKEY:0:9}..."
-    open_center "$pkg"
     if ENTER_TRIES=1 enter_key "$pkg"; then done_key=1; say "Key cũ dùng được, đã sang giao diện game."
-    else warn "Key cũ không phản hồi sau 8 giây, bấm Get Key lấy key mới."; rm -f "$KEY_STORE"; panel_up=1; fi
+    else warn "Key cũ không phản hồi sau 8 giây, bấm Get Key lấy key mới."; rm -f "$KEY_STORE"; fi
   fi
   if (( ! done_key )); then
     for try in 1 2; do
       info "Giai đoạn 1/3 · Receive Key (lần $try)"
-      if (( panel_up )); then panel_up=0; say "Bảng key vẫn đang mở, bấm Get Key luôn."
-      else say "Vào game $PLACE_ID..."; open_center "$pkg"; fi
+      if (( try > 1 )); then say "Vào lại game..."; open_center "$pkg"; intro_sign || true; fi
       press_receive || { warn "Chưa bấm được Receive Key."; rsu "am force-stop com.android.chrome" >/dev/null; continue; }
       info "Giai đoạn 2/3 · Đọc key"
-      if DKEY=$(cdp_read_key); then echo "$DKEY" > "$KEY_SAVE"; say "Đã đọc key: ${DKEY:0:9}..."; got=1; break; fi
-      warn "Không đọc được qua cổng gỡ lỗi, đọc từ màn hình."
       if read_key_chrome; then got=1; break; fi
       rsu "am force-stop com.android.chrome" >/dev/null
     done
