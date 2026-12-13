@@ -1387,9 +1387,63 @@ key_fresh() {                 # $1 = "KEY epoch"; in KEY nếu còn hạn
   printf '%s' "$k"
 }
 
-cached_key() {                # key còn hạn: file trên máy trước, rồi tới GitHub
+# ---- Key chung giữa các máy qua JSONBlob (không cần tài khoản/token) ----
+BLOB_API="https://jsonblob.com/api/jsonBlob"
+KEY_BLOB_DEFAULT=""                               # điền sẵn mã blob ở đây để máy nào chạy tool cũng tự dùng chung key
+BLOB_FILE="$HOME/setup-clone/blob_id.txt"
+
+blob_id() {
+  local i="${KEY_BLOB_ID:-}"
+  [[ -z "$i" && -s "$BLOB_FILE" ]] && i=$(tr -d ' \r\n' < "$BLOB_FILE")
+  [[ -z "$i" ]] && i="$KEY_BLOB_DEFAULT"
+  printf '%s' "$i"
+}
+
+blob_read() {                 # in "KEY epoch" nếu đọc được
+  local id body k t; id=$(blob_id); [[ -n "$id" ]] || return 1
+  body=$(curl -fsL -m 15 -H "Accept: application/json" "$BLOB_API/$id" 2>/dev/null) || return 1
+  k=$(grep -oE '"key" *: *"[^"]+"' <<< "$body" | head -1 | sed -E 's/.*: *"([^"]+)"/\1/')
+  t=$(grep -oE '"t" *: *[0-9]+' <<< "$body" | head -1 | grep -oE '[0-9]+$')
+  [[ -n "$k" && -n "$t" ]] || return 1
+  printf '%s %s' "$k" "$t"
+}
+
+blob_create() {               # tạo blob mới, in mã ra stdout
+  local hdr id body="${1:-}"
+  [[ -n "$body" ]] || body='{"key":"","t":0}'
+  hdr=$(curl -si -m 20 -X POST -H "Content-Type: application/json" -H "Accept: application/json" -d "$body" "$BLOB_API" 2>/dev/null)
+  id=$(grep -ioE '^location: *[^ ]+' <<< "$hdr" | head -1 | tr -d '\r' | sed -E 's#.*/##')
+  [[ -z "$id" ]] && id=$(grep -ioE '^x-jsonblob: *[^ ]+' <<< "$hdr" | head -1 | tr -d '\r' | sed -E 's/.*: *//')
+  [[ -n "$id" ]] || return 1
+  mkdir -p "$(dirname "$BLOB_FILE")"; echo "$id" > "$BLOB_FILE"
+  printf '%s' "$id"
+}
+
+blob_write() {                # $1 = "KEY epoch": ghi đè blob; chưa có blob thì tự tạo
+  local id k t body; read -r k t <<< "$1"; body="{\"key\":\"$k\",\"t\":$t}"
+  id=$(blob_id)
+  if [[ -z "$id" ]]; then
+    id=$(blob_create "$body") || return 1
+    say "Đã tạo chỗ lưu key chung. Mã: $id"
+    warn "Gửi mã này cho người sửa tool để gắn sẵn vào tool, các máy khác sẽ tự dùng chung key."
+    return 0
+  fi
+  curl -fsL -m 20 -X PUT -H "Content-Type: application/json" -H "Accept: application/json" -d "$body" "$BLOB_API/$id" -o /dev/null 2>/dev/null
+}
+
+blob_cmd() {                  # bash setuptest.sh blob [mã] : xem/tạo/đặt mã blob dùng chung
+  mini "chỗ lưu key chung"
+  if [[ -n "${1:-}" ]]; then mkdir -p "$(dirname "$BLOB_FILE")"; echo "$1" > "$BLOB_FILE"; say "Đã đặt mã blob: $1"; return 0; fi
+  local id; id=$(blob_id)
+  if [[ -z "$id" ]]; then id=$(blob_create) || { err "Không tạo được blob (kiểm tra mạng)."; return 1; }; say "Đã tạo blob mới."; fi
+  say "Mã blob: $id"
+  say "Máy khác dùng chung: bash ~/setup-clone/setuptest.sh blob $id"
+}
+
+cached_key() {                # key còn hạn: file trên máy, rồi JSONBlob, rồi GitHub
   local line k
   if [[ -f "$KEY_STORE" ]] && k=$(key_fresh "$(cat "$KEY_STORE")"); then printf '%s' "$k"; return 0; fi
+  line=$(blob_read) && if k=$(key_fresh "$line"); then mkdir -p "$(dirname "$KEY_STORE")"; echo "$line" > "$KEY_STORE"; printf '%s' "$k"; return 0; fi
   line=$(curl -fsL -m 15 "https://raw.githubusercontent.com/$GH_USER/$GH_REPO/main/$GH_KEY_PATH?t=$(date +%s)" 2>/dev/null | head -1)
   if k=$(key_fresh "$line"); then mkdir -p "$(dirname "$KEY_STORE")"; echo "$line" > "$KEY_STORE"; printf '%s' "$k"; return 0; fi
   return 1
@@ -1419,10 +1473,17 @@ PYB
   fi
 }
 
-save_key() {                  # key vừa nhập thành công: lưu máy + đẩy lên GitHub
+share_key() {                 # lưu key chung cho các máy khác: JSONBlob (không token), thêm GitHub nếu có token
+  local ok=0
+  if blob_write "$1"; then ok=1; say "Đã lưu key chung (máy khác dùng lại được, khỏi Get)."; fi
+  if [[ -s "$GH_TOKEN_FILE" ]] && push_key "$1"; then ok=1; fi
+  (( ok )) || warn "Chưa lưu được key chung, key vẫn dùng được trên máy này."
+}
+
+save_key() {                  # key vừa nhập thành công: lưu máy + lưu chung
   local line="$1 $(date +%s)"
   mkdir -p "$(dirname "$KEY_STORE")"; echo "$line" > "$KEY_STORE"; echo "$1" > "$KEY_SAVE"
-  push_key "$line" || true
+  share_key "$line"
 }
 
 set_token() {                 # bash setuptest.sh token
@@ -1792,5 +1853,6 @@ case "${1:-}" in
   ten)     mini "đổi tên clone theo acc"; find_su && rename_from_file ;;
   game)   mini "chọn game"; set_game "${2:-}" && find_su && write_assets && join_all ;;
   token)  set_token ;;
+  blob)   blob_cmd "${2:-}" ;;
   *)      main "$@" ;;
 esac
