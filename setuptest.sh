@@ -1,5 +1,5 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# setuptest.sh: bản thử, chạy y như setup.sh nhưng lấy key bằng cách đọc thẳng từ trang Chrome. Không thay setup.sh.
+# setuptest.sh: bản thử, chạy y như setup.sh nhưng lấy key khác: dùng lại key còn hạn (máy/GitHub), không thì đọc key ngầm qua cổng gỡ lỗi của Chrome. Không thay setup.sh.
 GH_USER="maigiakien5812-cpu"
 GH_REPO="Settup-clone."
 GH_TAG="apk"
@@ -1264,6 +1264,151 @@ join_all() {
 }
 
 KEY_SAVE="/sdcard/Download/delta_key.txt"
+KEY_STORE="$HOME/setup-clone/key_store.txt"       # "KEY giờ_lấy(epoch)"
+KEY_LIFE=$((23 * 3600))                           # key Delta sống 24h, dùng tối đa 23h
+GH_KEY_PATH="key.txt"                             # file lưu key chung trên GitHub
+GH_TOKEN_FILE="$HOME/setup-clone/gh_token"        # token GitHub: chỉ nằm trên máy, không đưa lên git
+
+key_fresh() {                 # $1 = "KEY epoch"; in KEY nếu còn hạn
+  local k t; read -r k t <<< "$1"
+  [[ "$k" =~ ^[A-Za-z]+_[A-Za-z0-9]{16,}$ && "$t" =~ ^[0-9]+$ ]] || return 1
+  (( $(date +%s) - t < KEY_LIFE )) || return 1
+  printf '%s' "$k"
+}
+
+cached_key() {                # key còn hạn: file trên máy trước, rồi tới GitHub
+  local line k
+  if [[ -f "$KEY_STORE" ]] && k=$(key_fresh "$(cat "$KEY_STORE")"); then printf '%s' "$k"; return 0; fi
+  line=$(curl -fsL -m 15 "https://raw.githubusercontent.com/$GH_USER/$GH_REPO/main/$GH_KEY_PATH?t=$(date +%s)" 2>/dev/null | head -1)
+  if k=$(key_fresh "$line"); then mkdir -p "$(dirname "$KEY_STORE")"; echo "$line" > "$KEY_STORE"; printf '%s' "$k"; return 0; fi
+  return 1
+}
+
+push_key() {                  # $1 = "KEY epoch": ghi đè key.txt trên GitHub (cần token)
+  [[ -s "$GH_TOKEN_FILE" ]] || { warn "Chưa có token GitHub nên chưa lưu key lên git (chạy: bash ~/setup-clone/setuptest.sh token)."; return 1; }
+  local tok sha body api
+  tok=$(tr -d ' \r\n' < "$GH_TOKEN_FILE")
+  api="https://api.github.com/repos/$GH_USER/$GH_REPO/contents/$GH_KEY_PATH"
+  sha=$(curl -fsL -m 20 -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" "$api" 2>/dev/null \
+        | python -c 'import sys,json
+try: print(json.load(sys.stdin).get("sha",""))
+except Exception: print("")')
+  body=$(python - "$1" "$sha" <<'PYB'
+import sys, json, base64
+line, sha = sys.argv[1], sys.argv[2]
+d = {"message": "update key", "content": base64.b64encode((line + "\n").encode()).decode()}
+if sha: d["sha"] = sha
+print(json.dumps(d))
+PYB
+)
+  if curl -fsL -m 20 -X PUT -H "Authorization: Bearer $tok" -H "Accept: application/vnd.github+json" -d "$body" "$api" -o /dev/null 2>/dev/null; then
+    say "Đã lưu key lên GitHub."
+  else
+    warn "Không lưu được key lên GitHub (kiểm tra token có quyền ghi nội dung repo)."; return 1
+  fi
+}
+
+save_key() {                  # key vừa nhập thành công: lưu máy + đẩy lên GitHub
+  local line="$1 $(date +%s)"
+  mkdir -p "$(dirname "$KEY_STORE")"; echo "$line" > "$KEY_STORE"; echo "$1" > "$KEY_SAVE"
+  push_key "$line" || true
+}
+
+set_token() {                 # bash setuptest.sh token
+  mini "lưu token GitHub"
+  say "Token cần quyền Contents: Read and write cho repo $GH_USER/$GH_REPO. Chỉ lưu trên máy này."
+  prompt "Dán token (ẩn, Enter để xong)"; local t; read -rs t </dev/tty; echo
+  [[ -n "$t" ]] || { warn "Chưa nhập gì."; return 1; }
+  mkdir -p "$(dirname "$GH_TOKEN_FILE")"; printf '%s' "$t" > "$GH_TOKEN_FILE"; chmod 600 "$GH_TOKEN_FILE"
+  say "Đã lưu token."
+}
+
+write_cdp() {                 # script đọc key qua cổng gỡ lỗi của Chrome (chạy bằng root)
+  mkdir -p "$KDIR"
+  cat > "$KDIR/cdp_key.py" <<'CDPEOF'
+import socket, os, sys, json, time, re, base64, struct
+SOCK = os.environ.get("CDP_SOCK", "chrome_devtools_remote")
+LIMIT = int(os.environ.get("CDP_LIMIT", "25"))
+PAT = re.compile(r"(?:KEY|FREE|PREMIUM|TRIAL|VIP)_[A-Za-z0-9]{16,}")
+JS = ('(document.body?document.body.innerText:"")+"\\n"+'
+      'Array.from(document.querySelectorAll("input,textarea")).map(e=>e.value).join("\\n")')
+
+def conn():
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(5); s.connect("\0" + SOCK); return s
+
+def http_get(path):
+    s = conn()
+    s.sendall(("GET %s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" % path).encode())
+    buf = b""
+    while True:
+        try: d = s.recv(65536)
+        except socket.timeout: break
+        if not d: break
+        buf += d
+    s.close()
+    return buf.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in buf else b""
+
+def recvn(s, n):
+    b = b""
+    while len(b) < n:
+        d = s.recv(n - len(b))
+        if not d: raise EOFError
+        b += d
+    return b
+
+def ws_eval(path, expr):
+    s = conn()
+    k = base64.b64encode(os.urandom(16)).decode()
+    s.sendall(("GET %s HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n" % (path, k)).encode())
+    h = b""
+    while b"\r\n\r\n" not in h: h += s.recv(1)
+    if b" 101 " not in h.split(b"\r\n")[0]: s.close(); return ""
+    p = json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {"expression": expr, "returnByValue": True}}).encode()
+    m = os.urandom(4); n = len(p)
+    hd = b"\x81" + (bytes([0x80 | n]) if n < 126 else b"\xfe" + struct.pack(">H", n)) + m
+    s.sendall(hd + bytes(c ^ m[i % 4] for i, c in enumerate(p)))
+    try:
+        for _ in range(50):
+            b0, b1 = recvn(s, 2); ln = b1 & 0x7F
+            if ln == 126: ln = struct.unpack(">H", recvn(s, 2))[0]
+            elif ln == 127: ln = struct.unpack(">Q", recvn(s, 8))[0]
+            d = recvn(s, ln)
+            if b0 & 0x0F == 1:
+                r = json.loads(d)
+                if r.get("id") == 1: return (r.get("result", {}).get("result", {}).get("value")) or ""
+    finally:
+        s.close()
+    return ""
+
+def find_key():
+    ts = json.loads(http_get("/json") or b"[]")
+    pages = [t for t in ts if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    pages.sort(key=lambda t: "platorelay" not in t.get("url", ""))
+    for t in pages:
+        path = "/" + t["webSocketDebuggerUrl"].split("/", 3)[3]
+        m = PAT.search(ws_eval(path, JS) or "")
+        if m: return m.group(0)
+    return None
+
+t0 = time.time(); ok = False; err = ""
+while time.time() - t0 < LIMIT:
+    try: k = find_key(); ok = True
+    except Exception as e: k = None; err = str(e)
+    if k: print("KEY: " + k); sys.exit(0)
+    time.sleep(1)
+print("KHONG doc duoc key (%s)" % (err if not ok else "trang chua co key")); sys.exit(1)
+CDPEOF
+}
+
+cdp_read_key() {              # đọc key từ trang Chrome đang mở, in key ra stdout
+  write_cdp
+  local k
+  k=$(rsu "LD_LIBRARY_PATH=$PREFIX/lib $PREFIX/bin/python3 $KDIR/cdp_key.py" | grep -oE '(KEY|FREE|PREMIUM|TRIAL|VIP)_[A-Za-z0-9]{16,}' | head -1)
+  [[ -n "$k" ]] || return 1
+  printf '%s' "$k"
+}
 
 read_dump_key() {            # tìm KEY_... đang hiện trên màn hình
   local ui="$WORK/ui.xml"
@@ -1333,9 +1478,9 @@ type_key() {
 
 # Giai đoạn 3: nhập key + Continue. Bảng key còn nguyên thì xóa và nhập lại (tối đa 3 lần)
 enter_key() {
-  local a
+  local a tries=${ENTER_TRIES:-3}
   wait_tap 10 keybox || { say "Mở lại game để nhập key..."; open_center "$1"; wait_tap 120 keybox || return 1; }
-  for a in 1 2 3; do
+  for ((a = 1; a <= tries; a++)); do
     if (( a > 1 )); then
       wait_tap 20 keybox || return 1
       rsu "input keyevent 123 $(printf '67 %.0s' {1..45})" >/dev/null
@@ -1346,7 +1491,7 @@ enter_key() {
     wait_tap 20 cont || return 1
     sleep 2
     find_btn cont >/dev/null || return 0             # bảng key đã mất nghĩa là đã qua
-    (( a < 3 )) && warn "Bảng key vẫn còn, nhập lại ($a/3)"
+    (( a < tries )) && warn "Bảng key vẫn còn, nhập lại ($a/$tries)"
   done
   return 1
 }
@@ -1365,58 +1510,6 @@ fail_key() {
   return 1
 }
 
-# ---- Lấy key ngầm: lấy link lúc Chrome vừa mở, tắt Chrome, rồi Chromium không giao diện đọc trang ----
-urlq() { sed "s/'/%27/g" <<<"$1"; }
-chromium_bin() { command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null; }
-
-grab_link() {                 # in link game vừa mở bằng Chrome (đọc từ hệ thống, cần root)
-  local i l
-  for i in 1 2 3 4 5 6; do
-    l=$(rsu "dumpsys activity activities" | grep -oE 'dat=https://[^ }]+' | grep -viE 'google|gstatic' | head -1)
-    l=${l#dat=}
-    if [[ "$l" == *\?* && "$l" != */... && ${#l} -gt 40 ]]; then printf '%s' "$l"; return 0; fi
-    sleep 0.5
-  done
-  return 1
-}
-
-bg_key() {                    # $1 = link; in key ra, trả 0 nếu đọc được
-  local c k; c=$(chromium_bin) || return 1
-  k=$(timeout 70 "$c" --headless --no-sandbox --disable-gpu --user-data-dir="$WORK/chromium-profile" \
-        --virtual-time-budget=25000 --dump-dom "$1" 2>/dev/null \
-      | grep -oE '(KEY|FREE|PREMIUM|TRIAL|VIP)_[A-Za-z0-9]{16,}' | head -1)
-  [[ -n "$k" ]] || return 1
-  printf '%s' "$k"
-}
-
-nen_test() {                  # bash setuptest.sh nen : thử riêng việc lấy key ngầm bằng 1 link
-  mini "thử lấy key ngầm"
-  find_su || { err "Không có root."; return 1; }
-  mkdir -p "$WORK"
-  if [[ -z "$(chromium_bin)" ]]; then
-    warn "Chưa có Chromium (nặng vài trăm MB)."
-    prompt "Cài bây giờ? (y/N)"; local a; read -r a </dev/tty
-    [[ "$a" =~ ^[yY] ]] || return 1
-    pkg install -y tur-repo x11-repo >>"$LOG" 2>&1 && pkg install -y chromium >>"$LOG" 2>&1 \
-      || { err "Cài Chromium lỗi, xem $LOG"; return 1; }
-  fi
-  say "Chromium: $(chromium_bin)"
-  prompt "Dán link key mới (link trên thanh địa chỉ Chrome)"; local L lk k t0; read -r L </dev/tty
-  [[ "$L" == http* ]] || { err "Không phải link."; return 1; }
-  rsu "am force-stop com.android.chrome" >/dev/null
-  rsu "am start -a android.intent.action.VIEW -d '$(urlq "$L")' com.android.chrome" >/dev/null
-  if lk=$(grab_link); then
-    okm "Lấy link từ hệ thống: được (${#lk} ký tự)"
-    [[ "$lk" == "$L" ]] && okm "Link lấy được giống hệt link m dán" || warn "Link lấy được khác link dán (dùng link lấy được để thử)"
-  else
-    badm "Lấy link từ hệ thống: KHÔNG được (dùng link m dán để thử tiếp)"; lk="$L"
-  fi
-  rsu "am force-stop com.android.chrome" >/dev/null
-  t0=$SECONDS
-  if k=$(bg_key "$lk"); then okm "Đọc key ngầm: ${k:0:9}... ($((SECONDS - t0)) giây)"
-  else badm "Đọc key ngầm: không ra key ($((SECONDS - t0)) giây)"; return 1; fi
-}
-
 getkey_run() {
   step "Lấy key Delta"
   find_su || { err "Không có root."; return 1; }
@@ -1429,7 +1522,7 @@ getkey_run() {
   python -c 'import numpy, PIL' >/dev/null 2>&1 || { err "Không cài được numpy/pillow, xem $LOG"; return 1; }
   write_assets
 
-  local pkg="" try got=0 lk
+  local pkg="" try got=0 done_key=0
   [[ -f "$PKG_LIST" ]] && pkg=$(awk '$1=="delta"{print $2; exit}' "$PKG_LIST")
   if [[ -z "$pkg" ]]; then
     rsu "pm list packages" | grep -iE 'roblox|delta' | sed 's/^package://'
@@ -1438,26 +1531,31 @@ getkey_run() {
   [[ -n "$pkg" ]] || { err "Không có clone Delta."; return 1; }
 
   rsu "am force-stop com.android.chrome" >/dev/null
-  for try in 1 2; do
-    info "Giai đoạn 1/3 · Receive Key (lần $try)"
-    say "Vào game $PLACE_ID..."
+  # Giai đoạn 0: key còn hạn (trên máy hoặc GitHub) thì nhập luôn, khỏi lấy key mới
+  if DKEY=$(cached_key); then
+    info "Dùng lại key còn hạn: ${DKEY:0:9}..."
     open_center "$pkg"
-    press_receive || { warn "Chưa bấm được Receive Key."; rsu "am force-stop com.android.chrome" >/dev/null; continue; }
-    info "Giai đoạn 2/3 · Lấy key"
-    if [[ -n "$(chromium_bin)" ]] && lk=$(grab_link); then
+    if ENTER_TRIES=1 enter_key "$pkg"; then done_key=1; say "Đã nhập key cũ, còn hạn."
+    else warn "Key cũ không dùng được, lấy key mới."; rm -f "$KEY_STORE"; fi
+  fi
+  if (( ! done_key )); then
+    for try in 1 2; do
+      info "Giai đoạn 1/3 · Receive Key (lần $try)"
+      say "Vào game $PLACE_ID..."
+      open_center "$pkg"
+      press_receive || { warn "Chưa bấm được Receive Key."; rsu "am force-stop com.android.chrome" >/dev/null; continue; }
+      info "Giai đoạn 2/3 · Đọc key"
+      if DKEY=$(cdp_read_key); then echo "$DKEY" > "$KEY_SAVE"; say "Đã đọc key: ${DKEY:0:9}..."; got=1; break; fi
+      warn "Không đọc được qua cổng gỡ lỗi, đọc từ màn hình."
+      if read_key_chrome; then got=1; break; fi
       rsu "am force-stop com.android.chrome" >/dev/null
-      say "Đã lấy link, Chrome đã tắt, đọc key ngầm..."
-      if DKEY=$(bg_key "$lk"); then echo "$DKEY" > "$KEY_SAVE"; say "Đã đọc key ngầm: ${DKEY:0:9}..."; got=1; break; fi
-      warn "Đọc ngầm không ra key, mở lại Chrome để đọc."
-      rsu "am start -a android.intent.action.VIEW -d '$(urlq "$lk")' com.android.chrome" >/dev/null; sleep 3
-    fi
-    if read_key_chrome; then got=1; break; fi
-    rsu "am force-stop com.android.chrome" >/dev/null
-  done
-  (( got )) || { fail_key "Không lấy được key (không thấy Receive Key hoặc key)"; return 1; }
-  rsu "am force-stop com.android.chrome" >/dev/null       # chỉ đóng Chrome, game vẫn mở sẵn
-  info "Giai đoạn 3/3 · Nhập key"
-  enter_key "$pkg" || { fail_key "Không nhập được key (ô key hoặc nút Continue)"; return 1; }
+    done
+    (( got )) || { fail_key "Không lấy được key (không thấy Receive Key hoặc key)"; return 1; }
+    rsu "am force-stop com.android.chrome" >/dev/null       # chỉ đóng Chrome, game vẫn mở sẵn
+    info "Giai đoạn 3/3 · Nhập key"
+    enter_key "$pkg" || { fail_key "Không nhập được key (ô key hoặc nút Continue)"; return 1; }
+    save_key "$DKEY"
+  fi
   close_all "$pkg"
   KEY_MSG="Key Delta: đã nhập"; say "Xong, đã nhập key."
   join_all
@@ -1556,6 +1654,6 @@ case "${1:-}" in
   english) mini "đổi ngôn ngữ"; SU=""; find_su && ensure_english ;;
   ten)     mini "đổi tên clone theo acc"; find_su && rename_from_file ;;
   game)   mini "chọn game"; set_game "${2:-}" && find_su && write_assets && join_all ;;
-  nen)    nen_test ;;
+  token)  set_token ;;
   *)      main "$@" ;;
 esac
