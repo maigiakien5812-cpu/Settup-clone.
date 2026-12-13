@@ -248,16 +248,18 @@ check_cookie_alive() {
 read_cookies_interactive() {
   local line c empty_count=0 raw_input=""
   local all=(); VALID_COOKIES=()
-  echo; info "Cookie: dán vào (Enter 1 lần bỏ qua, 3 lần chạy)"; prompt "Dán cookie"
-  IFS= read -r line </dev/tty || line=""
+  echo; info "Cookie: dán vào (Enter 1 lần bỏ qua, 3 lần chạy) · nội dung được ẩn"; prompt "Dán cookie"
+  IFS= read -rs line </dev/tty || line=""
   line=$(printf '%s' "$line" | tr -d '\r')
-  if [ -z "$line" ]; then return 1; fi
+  if [ -z "$line" ]; then echo; return 1; fi
+  printf ' %s•%s' "$GRY" "$RST"
   raw_input+="$line"$'\n'
-  while IFS= read -r line || [ -n "$line" ]; do
+  while IFS= read -rs line || [ -n "$line" ]; do
     line=$(printf '%s' "$line" | tr -d '\r')
-    if [ -z "$line" ]; then empty_count=$((empty_count+1)); [ "$empty_count" -ge 3 ] && break; else empty_count=0; fi
+    if [ -z "$line" ]; then empty_count=$((empty_count+1)); [ "$empty_count" -ge 3 ] && break; else empty_count=0; printf '%s•%s' "$GRY" "$RST"; fi
     raw_input+="$line"$'\n'
   done </dev/tty
+  echo
   raw_input=$(printf '%s' "$raw_input" | sed 's/_|WARNING/\n_|WARNING/g')
   while IFS= read -r line; do
     [ -z "$line" ] && continue
@@ -486,26 +488,93 @@ lang_now() {
   [[ -z "$l" ]] && l=$(rsu "getprop ro.product.locale" | tr -d '\r\n')
   printf '%s' "${l%%,*}"
 }
+write_ui_lang() {             # script đọc màn hình Cài đặt, quyết định bấm gì tiếp
+  mkdir -p "$KDIR"
+  cat > "$KDIR/ui_lang.py" <<'ULEOF'
+import sys, re, unicodedata
+import xml.etree.ElementTree as ET
+
+def norm(s):
+    s = (s or "").replace("đ", "d").replace("Đ", "D")
+    return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode().lower().strip()
+
+nodes, W, H = [], 0, 0
+for n in ET.parse(sys.argv[1]).getroot().iter("node"):
+    b = re.findall(r"\d+", n.get("bounds") or "")
+    if len(b) != 4: continue
+    l, t, r, bt = map(int, b)
+    W, H = max(W, r), max(H, bt)
+    txt = (n.get("text") or n.get("content-desc") or "").strip()
+    if txt: nodes.append((norm(txt), txt, (l + r) // 2, (t + bt) // 2))
+
+def first(pred):
+    for x in nodes:
+        if pred(x[0]): return x
+
+def tap(x): print("TAP %d %d %s" % (x[2], x[3], x[1].replace("\n", " ")[:40])); sys.exit(0)
+
+# 1) hộp thoại hỏi đổi ngôn ngữ hệ thống: bấm nút "Thay đổi thành English / Change to English"
+x = first(lambda s: re.match(r"^(thay doi (thanh|sang)|change to|doi sang|switch to)", s) and re.search(r"(english|tieng anh)", s))
+if x: tap(x)
+# 2) chọn vùng
+x = first(lambda s: s in ("united states", "hoa ky", "united states of america"))
+if x: tap(x)
+# 3) dòng ngôn ngữ English trong danh sách thêm ngôn ngữ
+x = first(lambda s: s in ("english", "tieng anh"))
+if x: tap(x)
+# 4) nút thêm ngôn ngữ (chỉ bấm 1 lần: trang sau cũng có tiêu đề cùng chữ)
+added = len(sys.argv) > 2 and sys.argv[2] == "1"
+x = first(lambda s: re.search(r"(them ngon ngu|add a language|add language)", s))
+if x and not added:
+    print("TAPADD %d %d %s" % (x[2], x[3], x[1].replace("\n", " ")[:40])); sys.exit(0)
+# 5) English đã có trong danh sách nhưng chưa đứng đầu: cần kéo tay
+if first(lambda s: re.match(r"^(english|tieng anh) \(", s)):
+    print("MANUAL English da co trong danh sach, can keo len dau"); sys.exit(0)
+# 6) không thấy gì: cuộn xuống thử
+print("SWIPE %d %d %d %d" % (W // 2, int(H * 0.75), W // 2, int(H * 0.30)))
+ULEOF
+}
+
+english_via_ui() {            # mở Cài đặt > Ngôn ngữ, tự bấm thêm English (Hoa Kỳ) làm ngôn ngữ chính
+  write_ui_lang; mkdir -p "$WORK"
+  local i act x1 y1 x2 y2 swipes=0 added=0 retried=0 xml="$WORK/ui_lang.xml"
+  rsu "am start -a android.settings.LOCALE_SETTINGS" >/dev/null; sleep 3
+  for i in {1..28}; do
+    is_en "$(lang_now)" && break
+    rsu "uiautomator dump '$xml'" >/dev/null
+    act=$(python "$KDIR/ui_lang.py" "$xml" "$added" 2>/dev/null)
+    case "$act" in
+      TAPADD*) added=1; read -r _ x1 y1 _ <<< "$act"; rsu "input tap $x1 $y1" >/dev/null; swipes=0; sleep 2 ;;
+      TAP*)    read -r _ x1 y1 _ <<< "$act"; rsu "input tap $x1 $y1" >/dev/null; swipes=0; sleep 2 ;;
+      SWIPE*)  if (( swipes >= 6 )); then (( retried || ! added )) && break; retried=1; added=0; swipes=0; continue; fi
+               swipes=$((swipes + 1)); read -r _ x1 y1 x2 y2 <<< "$act"
+               rsu "input swipe $x1 $y1 $x2 $y2 350" >/dev/null; sleep 1 ;;
+      MANUAL*) warn "${act#MANUAL }"; break ;;
+      *)       sleep 1 ;;
+    esac
+  done
+  rsu "am force-stop com.android.settings" >/dev/null
+}
+
 ensure_english() {
-  local cur p
+  local cur p a
   cur=$(lang_now)
   if is_en "$cur"; then say "Ngôn ngữ máy: English ($cur)"; return 0; fi
   info "Ngôn ngữ máy đang là ${cur:-không rõ}, đổi sang English..."
   mkdir -p "$SAVE"; echo "${cur:-unknown}" > "$SAVE/ngonngu_cu.txt"
-  rsu "settings put system system_locales en-US; setprop persist.sys.locale en-US; setprop persist.sys.language en; setprop persist.sys.country US" >/dev/null
+  english_via_ui
+  cur=$(lang_now)
+  if ! is_en "$cur"; then
+    warn "Chưa tự đổi được. Vào Cài đặt > Hệ thống > Ngôn ngữ, thêm English (United States) rồi kéo lên đầu danh sách."
+    prompt "Đổi xong thì nhấn Enter (gõ s để bỏ qua)"; read -r a </dev/tty || a=s
+    [[ "$a" =~ ^[sS] ]] || cur=$(lang_now)
+  fi
+  if is_en "$cur"; then say "Đã đổi sang English ($cur)"
+  else warn "Máy vẫn chưa phải English, nút có thể bấm hụt."; fi
   rsu "cmd locale set-app-locales com.android.chrome --locales en-US" >/dev/null
   [[ -f "$PKG_LIST" ]] && while read -r _ p; do rsu "cmd locale set-app-locales '$p' --locales en-US" >/dev/null; done < "$PKG_LIST"
-  rsu "am broadcast -a android.intent.action.LOCALE_CHANGED" >/dev/null
-  sleep 2
-  cur=$(lang_now)
-  if is_en "$cur"; then say "Đã đổi sang English ($cur)"
-  elif is_en "$(rsu 'settings get system system_locales' | tr -d '\r\n')"; then
-    info "Đã đặt English, app sẽ đổi khi mở lại"
-  else
-    warn "Chưa đổi được. Vào Cài đặt > Hệ thống > Ngôn ngữ, chọn English rồi chạy lại."
-  fi
+  return 0
 }
-
 
 # ===== ĐỔI TÊN CLONE THEO TÊN ACC ROBLOX =====
 TEN_FILE="$SAVE/ten.txt"      # mỗi dòng: package<TAB>tên acc
@@ -1468,30 +1537,52 @@ read_key_chrome() {
 }
 
 # gõ key: lần 1 gõ một phát, các lần sau gõ từng ký tự cho chắc
-type_key() {
-  local k="$DKEY" i s=""
-  if [[ -z "$k" ]]; then rsu "input keyevent 279" >/dev/null; return; fi
-  if (( $1 == 1 )); then rsu "input text '$k'" >/dev/null; return; fi
-  for ((i = 0; i < ${#k}; i++)); do s+="input text '${k:i:1}'; sleep 0.05; "; done
+type_slow() {                 # gõ từng chữ cho đẹp: type_slow "chuỗi" [giây giữa 2 chữ]
+  local t="$1" d="${2:-0.08}" i ch s=""
+  for ((i = 0; i < ${#t}; i++)); do
+    ch="${t:i:1}"; [[ "$ch" == " " ]] && ch='%s'
+    s+="input text '$ch'; sleep $d; "
+  done
   rsu "$s" >/dev/null
 }
 
-# Giai đoạn 3: nhập key + Continue. Bảng key còn nguyên thì xóa và nhập lại (tối đa 3 lần)
+clear_field() { rsu "input keyevent 123 $(printf '67 %.0s' {1..45})" >/dev/null; }
+
+type_key() {
+  local k="$DKEY"
+  if [[ -z "$k" ]]; then rsu "input keyevent 279" >/dev/null; return; fi    # dán từ bộ nhớ tạm
+  type_slow "$k" 0.06
+}
+
+# chờ tối đa $1 giây; trả 0 khi bảng nhập key đã biến mất (key được nhận, game sang giao diện khác)
+panel_gone() {
+  local end=$((SECONDS + $1)) gone=0
+  while (( SECONDS < end )); do
+    if find_btn receive cont keybox >/dev/null; then gone=0; else gone=$((gone + 1)); (( gone >= 2 )) && return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+
+# Giai đoạn 3: gõ chữ ký, đợi 3s, xóa hết, rồi mới gõ key thật và bấm Continue.
+# Qua 8 giây bảng vẫn còn thì coi như key chưa được nhận.
 enter_key() {
   local a tries=${ENTER_TRIES:-3}
   wait_tap 10 keybox || { say "Mở lại game để nhập key..."; open_center "$1"; wait_tap 120 keybox || return 1; }
+  say "tool by: kien_zc"
+  type_slow "tool by: kien_zc" 0.1; sleep 3
+  clear_field; sleep 1
   for ((a = 1; a <= tries; a++)); do
     if (( a > 1 )); then
       wait_tap 20 keybox || return 1
-      rsu "input keyevent 123 $(printf '67 %.0s' {1..45})" >/dev/null
+      clear_field
     fi
     sleep 1
-    type_key "$a"; sleep 1
-    rsu "input keyevent 66" >/dev/null; sleep 2
-    wait_tap 20 cont || return 1
-    sleep 2
-    find_btn cont >/dev/null || return 0             # bảng key đã mất nghĩa là đã qua
-    (( a < tries )) && warn "Bảng key vẫn còn, nhập lại ($a/$tries)"
+    type_key; sleep 1
+    rsu "input keyevent 66" >/dev/null; sleep 1
+    if ! wait_tap 20 cont; then panel_gone 3 && return 0; return 1; fi
+    panel_gone 8 && return 0
+    (( a < tries )) && warn "Key chưa được nhận sau 8 giây, nhập lại ($a/$tries)"
   done
   return 1
 }
@@ -1522,7 +1613,7 @@ getkey_run() {
   python -c 'import numpy, PIL' >/dev/null 2>&1 || { err "Không cài được numpy/pillow, xem $LOG"; return 1; }
   write_assets
 
-  local pkg="" try got=0 done_key=0
+  local pkg="" try got=0 done_key=0 panel_up=0
   [[ -f "$PKG_LIST" ]] && pkg=$(awk '$1=="delta"{print $2; exit}' "$PKG_LIST")
   if [[ -z "$pkg" ]]; then
     rsu "pm list packages" | grep -iE 'roblox|delta' | sed 's/^package://'
@@ -1535,14 +1626,14 @@ getkey_run() {
   if DKEY=$(cached_key); then
     info "Dùng lại key còn hạn: ${DKEY:0:9}..."
     open_center "$pkg"
-    if ENTER_TRIES=1 enter_key "$pkg"; then done_key=1; say "Đã nhập key cũ, còn hạn."
-    else warn "Key cũ không dùng được, lấy key mới."; rm -f "$KEY_STORE"; fi
+    if ENTER_TRIES=1 enter_key "$pkg"; then done_key=1; say "Key cũ dùng được, đã sang giao diện game."
+    else warn "Key cũ không phản hồi sau 8 giây, bấm Get Key lấy key mới."; rm -f "$KEY_STORE"; panel_up=1; fi
   fi
   if (( ! done_key )); then
     for try in 1 2; do
       info "Giai đoạn 1/3 · Receive Key (lần $try)"
-      say "Vào game $PLACE_ID..."
-      open_center "$pkg"
+      if (( panel_up )); then panel_up=0; say "Bảng key vẫn đang mở, bấm Get Key luôn."
+      else say "Vào game $PLACE_ID..."; open_center "$pkg"; fi
       press_receive || { warn "Chưa bấm được Receive Key."; rsu "am force-stop com.android.chrome" >/dev/null; continue; }
       info "Giai đoạn 2/3 · Đọc key"
       if DKEY=$(cdp_read_key); then echo "$DKEY" > "$KEY_SAVE"; say "Đã đọc key: ${DKEY:0:9}..."; got=1; break; fi
