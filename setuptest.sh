@@ -1365,6 +1365,58 @@ fail_key() {
   return 1
 }
 
+# ---- Lấy key ngầm: lấy link lúc Chrome vừa mở, tắt Chrome, rồi Chromium không giao diện đọc trang ----
+urlq() { sed "s/'/%27/g" <<<"$1"; }
+chromium_bin() { command -v chromium 2>/dev/null || command -v chromium-browser 2>/dev/null; }
+
+grab_link() {                 # in link game vừa mở bằng Chrome (đọc từ hệ thống, cần root)
+  local i l
+  for i in 1 2 3 4 5 6; do
+    l=$(rsu "dumpsys activity activities" | grep -oE 'dat=https://[^ }]+' | grep -viE 'google|gstatic' | head -1)
+    l=${l#dat=}
+    if [[ "$l" == *\?* && "$l" != */... && ${#l} -gt 40 ]]; then printf '%s' "$l"; return 0; fi
+    sleep 0.5
+  done
+  return 1
+}
+
+bg_key() {                    # $1 = link; in key ra, trả 0 nếu đọc được
+  local c k; c=$(chromium_bin) || return 1
+  k=$(timeout 70 "$c" --headless --no-sandbox --disable-gpu --user-data-dir="$WORK/chromium-profile" \
+        --virtual-time-budget=25000 --dump-dom "$1" 2>/dev/null \
+      | grep -oE '(KEY|FREE|PREMIUM|TRIAL|VIP)_[A-Za-z0-9]{16,}' | head -1)
+  [[ -n "$k" ]] || return 1
+  printf '%s' "$k"
+}
+
+nen_test() {                  # bash setuptest.sh nen : thử riêng việc lấy key ngầm bằng 1 link
+  mini "thử lấy key ngầm"
+  find_su || { err "Không có root."; return 1; }
+  mkdir -p "$WORK"
+  if [[ -z "$(chromium_bin)" ]]; then
+    warn "Chưa có Chromium (nặng vài trăm MB)."
+    prompt "Cài bây giờ? (y/N)"; local a; read -r a </dev/tty
+    [[ "$a" =~ ^[yY] ]] || return 1
+    pkg install -y tur-repo x11-repo >>"$LOG" 2>&1 && pkg install -y chromium >>"$LOG" 2>&1 \
+      || { err "Cài Chromium lỗi, xem $LOG"; return 1; }
+  fi
+  say "Chromium: $(chromium_bin)"
+  prompt "Dán link key mới (link trên thanh địa chỉ Chrome)"; local L lk k t0; read -r L </dev/tty
+  [[ "$L" == http* ]] || { err "Không phải link."; return 1; }
+  rsu "am force-stop com.android.chrome" >/dev/null
+  rsu "am start -a android.intent.action.VIEW -d '$(urlq "$L")' com.android.chrome" >/dev/null
+  if lk=$(grab_link); then
+    okm "Lấy link từ hệ thống: được (${#lk} ký tự)"
+    [[ "$lk" == "$L" ]] && okm "Link lấy được giống hệt link m dán" || warn "Link lấy được khác link dán (dùng link lấy được để thử)"
+  else
+    badm "Lấy link từ hệ thống: KHÔNG được (dùng link m dán để thử tiếp)"; lk="$L"
+  fi
+  rsu "am force-stop com.android.chrome" >/dev/null
+  t0=$SECONDS
+  if k=$(bg_key "$lk"); then okm "Đọc key ngầm: ${k:0:9}... ($((SECONDS - t0)) giây)"
+  else badm "Đọc key ngầm: không ra key ($((SECONDS - t0)) giây)"; return 1; fi
+}
+
 getkey_run() {
   step "Lấy key Delta"
   find_su || { err "Không có root."; return 1; }
@@ -1377,7 +1429,7 @@ getkey_run() {
   python -c 'import numpy, PIL' >/dev/null 2>&1 || { err "Không cài được numpy/pillow, xem $LOG"; return 1; }
   write_assets
 
-  local pkg="" try got=0
+  local pkg="" try got=0 lk
   [[ -f "$PKG_LIST" ]] && pkg=$(awk '$1=="delta"{print $2; exit}' "$PKG_LIST")
   if [[ -z "$pkg" ]]; then
     rsu "pm list packages" | grep -iE 'roblox|delta' | sed 's/^package://'
@@ -1391,7 +1443,14 @@ getkey_run() {
     say "Vào game $PLACE_ID..."
     open_center "$pkg"
     press_receive || { warn "Chưa bấm được Receive Key."; rsu "am force-stop com.android.chrome" >/dev/null; continue; }
-    info "Giai đoạn 2/3 · Đọc key từ Chrome"
+    info "Giai đoạn 2/3 · Lấy key"
+    if [[ -n "$(chromium_bin)" ]] && lk=$(grab_link); then
+      rsu "am force-stop com.android.chrome" >/dev/null
+      say "Đã lấy link, Chrome đã tắt, đọc key ngầm..."
+      if DKEY=$(bg_key "$lk"); then echo "$DKEY" > "$KEY_SAVE"; say "Đã đọc key ngầm: ${DKEY:0:9}..."; got=1; break; fi
+      warn "Đọc ngầm không ra key, mở lại Chrome để đọc."
+      rsu "am start -a android.intent.action.VIEW -d '$(urlq "$lk")' com.android.chrome" >/dev/null; sleep 3
+    fi
     if read_key_chrome; then got=1; break; fi
     rsu "am force-stop com.android.chrome" >/dev/null
   done
@@ -1497,5 +1556,6 @@ case "${1:-}" in
   english) mini "đổi ngôn ngữ"; SU=""; find_su && ensure_english ;;
   ten)     mini "đổi tên clone theo acc"; find_su && rename_from_file ;;
   game)   mini "chọn game"; set_game "${2:-}" && find_su && write_assets && join_all ;;
+  nen)    nen_test ;;
   *)      main "$@" ;;
 esac
