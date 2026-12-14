@@ -68,7 +68,7 @@ banner() {
     card_center "$(grad "$b1" 96 165 250 34 211 238)"; card_center "$(grad "$b2" 96 165 250 34 211 238)"
   fi
   card_row ""
-  card_center "${GRY}Roblox · Delta · ArceusX${RST}"
+  card_center "${GRY}Roblox · Delta${RST}"
   card_center "${GRY}Tự lấy key · Xếp 4 góc${RST}"
   card_bot
 }
@@ -106,7 +106,6 @@ summary_card() {
   echo; card_top "HOÀN TẤT"
   card_kv "●" "$c" "Clone cài thành công" "$ok/$TOTAL"
   msg_row "$QB_MSG"; msg_row "$DELTA_MSG"; msg_row "$LOGIN_DELTA_MSG"
-  (( ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT > 0 )) && msg_row "Login ArceusX: thủ công"
   [[ -n "${KEY_MSG:-}" ]] && msg_row "$KEY_MSG"
   local r n=0
   for r in "${ACC_ROWS[@]}"; do
@@ -179,26 +178,45 @@ make_delta_config() {
   rm -rf "$stage"; return 1
 }
 
-find_arceus_autoexec() {
-  local paths=("/storage/emulated/0/Arceus X/Workspace/autoexec" "/storage/emulated/0/ArceusX/Workspace/autoexec" "/storage/emulated/0/Arceus X/autoexec" "/storage/emulated/0/ArceusX/autoexec" "/sdcard/Arceus X/Workspace/autoexec" "/sdcard/ArceusX/Workspace/autoexec")
-  local found=$(find /storage/emulated/0 /sdcard -maxdepth 4 -type d -iname "autoexec" 2>/dev/null | grep -i "arceus" | head -1)
-  if [ -n "$found" ]; then echo "$found"; return 0; fi
-  for p in "${paths[@]}"; do if [ -d "$p" ]; then echo "$p"; return 0; fi; done
-  if rsu "pm list packages" | grep -qi "arceus"; then
-      local def_dir="/storage/emulated/0/Arceus X/Workspace/autoexec"; rsu "mkdir -p '$def_dir'"; echo "$def_dir"; return 0
-  fi
-  return 1
+# Autoexecute của Delta chỉ chạy script sau khi key được chấp nhận (xác nhận của người dùng).
+# Nên một file .txt nhỏ ở đây, tự ghi "đã chạy" ra bộ nhớ, là bằng chứng chắc hơn đọc màn hình
+# để biết key vừa được nhận có thật hay không — dùng được cho nhiều việc khác sau này.
+install_delta_marker() {
+  local stage="$WORK/delta_marker" f="$WORK/delta_marker/marker.txt"
+  rm -rf "$stage"; mkdir -p "$stage"
+  cat > "$f" <<'LUA'
+pcall(function()
+  if writefile then writefile("delta_ready.txt", tostring(os.time())) end
+end)
+LUA
+  local ok=1
+  for base in /storage/emulated/0 /sdcard; do
+    rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$f' '$base/Delta/Autoexecute/_marker.txt'" >>"$LOG"
+    if rsu "test -f '$base/Delta/Autoexecute/_marker.txt' && echo OK" | grep -q OK; then ok=0; break; fi
+  done
+  rm -rf "$stage"
+  return $ok
+}
+
+# true nếu có delta_ready.txt mới hơn mốc $1 (epoch): Delta vừa chạy autoexec = key vừa được nhận.
+# Chưa biết chắc writefile của Delta ghi vào thư mục nào nên tìm rộng quanh "Delta".
+delta_marker_fresh() {
+  local f ts
+  f=$(rsu "find /storage/emulated/0/Delta /sdcard/Delta -maxdepth 4 -iname 'delta_ready.txt' 2>/dev/null | head -1")
+  [[ -n "$f" ]] || return 1
+  ts=$(rsu "stat -c %Y '$f' 2>/dev/null")
+  [[ -n "$ts" ]] || return 1
+  (( ts >= $1 ))
 }
 
 add_custom_scripts() {
-  local i base src arceus_path=$(find_arceus_autoexec)
+  local i base src
   for ((i=1; i<=${SCRIPT_N:-0}; i++)); do
     src="$SAVE/custom_$i.txt"; [[ -s "$src" ]] || continue
     local saved=0
     for base in /storage/emulated/0 /sdcard; do
       if rsu "mkdir -p '$base/Delta/Autoexecute' && cp '$src' '$base/Delta/Autoexecute/custom_$i.txt' && echo OK" | grep -q OK; then say "Lưu Delta: custom_$i.txt"; saved=1; break; fi
     done
-    if [[ -n "$arceus_path" ]] && rsu "cp '$src' '$arceus_path/custom_$i.txt' && echo OK" | grep -q OK; then say "Lưu ArceusX: custom_$i.txt"; saved=1; fi
     (( saved )) || warn "Không lưu được script $i."
   done
 }
@@ -448,11 +466,9 @@ collect_answers() {
     say "Dùng câu trả lời đã lưu (muốn đổi: bash ~/setup-clone/setuptest.sh hoi)"
   else
     while true; do
-      echo; ask_count "Số lượng Delta"; DELTA_COUNT=$REPLY_COUNT
-      ask_count "Số lượng ArceusX (QT)"; ARCEUS_QT_COUNT=$REPLY_COUNT
-      ask_count "Số lượng ArceusX (VNG)"; ARCEUS_VNG_COUNT=$REPLY_COUNT
-      (( DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT > 0 )) && break
-      warn "Phải chọn ít nhất 1 APK."
+      echo; ask_count "Số lượng clone Delta"; DELTA_COUNT=$REPLY_COUNT
+      (( DELTA_COUNT > 0 )) && break
+      warn "Phải chọn ít nhất 1 clone."
     done
     echo; prompt "Cài Banana vào Delta AutoExecute" "y = đồng ý · Enter = bỏ qua"; IFS= read -r BANANA </dev/tty || BANANA=""
     [[ "$BANANA" =~ ^[Yy]$ ]] && BANANA=y || BANANA=n
@@ -460,7 +476,7 @@ collect_answers() {
     ask_game
     (( DELTA_COUNT > 0 )) && ask_cookies
     # ghi sau cùng: đang hỏi dở mà thoát thì lần sau hỏi lại từ đầu
-    printf '%s\n' "DELTA_COUNT=$DELTA_COUNT" "ARCEUS_QT_COUNT=$ARCEUS_QT_COUNT" "ARCEUS_VNG_COUNT=$ARCEUS_VNG_COUNT" "BANANA=$BANANA" "SCRIPT_N=$SCRIPT_N" "GAME_ID=$GAME_ID" > "$ANSWERS"
+    printf '%s\n' "DELTA_COUNT=$DELTA_COUNT" "BANANA=$BANANA" "SCRIPT_N=$SCRIPT_N" "GAME_ID=$GAME_ID" > "$ANSWERS"
     return
   fi
   if (( DELTA_COUNT > 0 )); then
@@ -1639,10 +1655,12 @@ type_key() {
   type_slow "$k" 5
 }
 
-# chờ tối đa $1 giây; trả 0 khi bảng nhập key đã biến mất (key được nhận, game sang giao diện khác)
+# chờ tối đa $1 giây; trả 0 khi key được nhận: hoặc Delta tự báo đã chạy autoexec (chắc hơn),
+# hoặc không còn thấy bảng nhập key trên màn hình (cách cũ, dự phòng khi chưa có marker)
 panel_gone() {
   local end=$((SECONDS + $1)) gone=0
   while (( SECONDS < end )); do
+    [[ -n "${MARK_SINCE:-}" ]] && delta_marker_fresh "$MARK_SINCE" && return 0
     if find_btn receive cont keybox >/dev/null; then gone=0; else gone=$((gone + 1)); (( gone >= 2 )) && return 0; fi
     sleep 0.5
   done
@@ -1665,9 +1683,9 @@ enter_key() {
   for ((a = 1; a <= tries; a++)); do
     if (( a > 1 )); then
       if ! wait_tap 20 keybox; then
-        # Không còn thấy ô key: nhiều khả năng bảng đã đóng vì key đã được nhận lúc nãy, chỉ là chờ hụt
-        find_btn receive cont keybox >/dev/null && return 1
-        return 0
+        # Không còn thấy ô key: kiểm tra lại cho chắc (marker hoặc màn hình) trước khi báo lỗi
+        panel_gone 1 && return 0
+        return 1
       fi
       clear_field
     fi
@@ -1706,6 +1724,8 @@ getkey_run() {
     say "Cài thư viện dò ảnh..."; mkdir -p "$WORK"; pkg install -y python python-numpy python-pillow >>"$LOG" 2>&1; }
   python -c 'import numpy, PIL' >/dev/null 2>&1 || { err "Không cài được numpy/pillow, xem $LOG"; return 1; }
   write_assets
+  MARK_SINCE=$(date +%s)
+  install_delta_marker || warn "Chưa gắn được cách nhận key qua autoexec, dùng cách đọc màn hình."
 
   local pkg="" try got=0 done_key=0
   [[ -f "$PKG_LIST" ]] && pkg=$(awk '$1=="delta"{print $2; exit}' "$PKG_LIST")
@@ -1763,7 +1783,7 @@ main() {
   auto_yes
   setup_termux_packages || return 1
 
-  TOTAL=$((DELTA_COUNT + ARCEUS_QT_COUNT + ARCEUS_VNG_COUNT)); (( TOTAL == 0 )) && { err "Chưa chọn APK."; return 1; }
+  TOTAL=$DELTA_COUNT; (( TOTAL == 0 )) && { err "Chưa chọn clone Delta."; return 1; }
   
   step "Tải và cài clone"
   QB_MSG="QuickBubble: chưa cài"; qb="$WORK/QuickBubble.apk"
@@ -1777,8 +1797,6 @@ main() {
   OK_LIST=(); FAIL_LIST=(); declare -A PKG_MAP=(); declare -A TYPE_MAP=(); declare -A DB_MAP=(); APK_IDS=(); APK_TYPES=(); APK_FILES=()
   id=1
   for ((n=1; n<=DELTA_COUNT; n++)); do APK_IDS+=("$id"); APK_TYPES+=("delta"); APK_FILES+=("${n}.apk"); id=$((id+1)); done
-  for ((n=1; n<=ARCEUS_QT_COUNT; n++)); do APK_IDS+=("$id"); APK_TYPES+=("arceus_qt"); APK_FILES+=("${n}qt.apk"); id=$((id+1)); done
-  for ((n=1; n<=ARCEUS_VNG_COUNT; n++)); do APK_IDS+=("$id"); APK_TYPES+=("arceus_vng"); APK_FILES+=("${n}vng.apk"); id=$((id+1)); done
   
   info "Tải $TOTAL APK song song..."; pids=()
   for idx in "${!APK_IDS[@]}"; do
