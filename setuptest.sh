@@ -1658,21 +1658,25 @@ intro_sign() {
 }
 
 # Giai đoạn 3: gõ key thật rồi bấm Continue.
-# Qua 8 giây bảng vẫn còn thì coi như key chưa được nhận.
+# Qua 12 giây bảng vẫn còn thì coi như key chưa được nhận, thử nhập lại.
 enter_key() {
   local a tries=${ENTER_TRIES:-3}
   wait_tap 10 keybox || { say "Mở lại game để nhập key..."; open_center "$1"; wait_tap 120 keybox || return 1; }
   for ((a = 1; a <= tries; a++)); do
     if (( a > 1 )); then
-      wait_tap 20 keybox || return 1
+      if ! wait_tap 20 keybox; then
+        # Không còn thấy ô key: nhiều khả năng bảng đã đóng vì key đã được nhận lúc nãy, chỉ là chờ hụt
+        find_btn receive cont keybox >/dev/null && return 1
+        return 0
+      fi
       clear_field
     fi
     sleep 1
     type_key; sleep 1
     rsu "input keyevent 66" >/dev/null; sleep 1
     if ! wait_tap 20 cont; then panel_gone 3 && return 0; return 1; fi
-    panel_gone 8 && return 0
-    (( a < tries )) && warn "Key chưa được nhận sau 8 giây, nhập lại ($a/$tries)"
+    panel_gone 12 && return 0
+    (( a < tries )) && warn "Key chưa được nhận sau 12 giây, nhập lại ($a/$tries)"
   done
   return 1
 }
@@ -1719,7 +1723,7 @@ getkey_run() {
   if DKEY=$(cached_key); then
     info "Dùng lại key còn hạn: ${DKEY:0:9}..."
     if ENTER_TRIES=1 enter_key "$pkg"; then done_key=1; say "Key cũ dùng được, đã sang giao diện game."
-    else warn "Key cũ không phản hồi sau 8 giây, bấm Get Key lấy key mới."; rm -f "$KEY_STORE"; fi
+    else warn "Key cũ không phản hồi sau 12 giây, bấm Get Key lấy key mới."; rm -f "$KEY_STORE"; fi
   fi
   if (( ! done_key )); then
     for try in 1 2; do
